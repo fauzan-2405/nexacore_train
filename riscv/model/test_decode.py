@@ -1,6 +1,11 @@
 import pytest
 from riscv_decode import decode, imm_i, imm_s, imm_b, imm_u, imm_j
 
+def fmt_param(val):
+    if isinstance(val, int) and val > 0xFFFF:
+        return f"0x{val:08X}"
+    return None  # Let pytest use its default formatting for expected values
+
 # (word, (opcode, rd, rs1, rs2, funct3, funct7))
 DECODE_CASES = [
     (0x407302B3, (0x33,  5, 6,  7, 0x0, 0x20)),  # sub x5, x6, x7
@@ -52,32 +57,32 @@ IMM_J_CASES = [
 ]
 
 
-@pytest.mark.parametrize("word, expected", DECODE_CASES)
+@pytest.mark.parametrize("word, expected", DECODE_CASES, ids=fmt_param)
 def test_decode(word, expected):
     # NamedTuple compares equal directly against a standard tuple
     assert decode(word) == expected
 
 
-@pytest.mark.parametrize("word, expected", IMM_I_CASES)
+@pytest.mark.parametrize("word, expected", IMM_I_CASES, ids=fmt_param)
 def test_imm_i(word, expected):
     assert imm_i(word) == expected
 
 
-@pytest.mark.parametrize("word, expected", IMM_S_CASES)
+@pytest.mark.parametrize("word, expected", IMM_S_CASES, ids=fmt_param)
 def test_imm_s(word, expected):
     assert imm_s(word) == expected
 
 
-@pytest.mark.parametrize("word, expected", IMM_B_CASES)
+@pytest.mark.parametrize("word, expected", IMM_B_CASES, ids=fmt_param)
 def test_imm_b(word, expected):
     assert imm_b(word) == expected
 
 
-@pytest.mark.parametrize("word, expected", IMM_U_CASES)
+@pytest.mark.parametrize("word, expected", IMM_U_CASES, ids=fmt_param)
 def test_imm_u(word, expected):
     assert imm_u(word) == expected
 
 
-@pytest.mark.parametrize("word, expected", IMM_J_CASES)
+@pytest.mark.parametrize("word, expected", IMM_J_CASES, ids=fmt_param)
 def test_imm_j(word, expected):
     assert imm_j(word) == expected
