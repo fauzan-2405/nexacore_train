@@ -96,4 +96,11 @@ if __name__ == "__main__":
     assert imm_u(0x800000B7) == -0x80000000 # lui x1, 0x80000
     assert imm_j(0xFFDFF0EF) == -4          # jal x1, -4
 
-    print("All immediate decoding assertions passed!")
+    # Another checks
+    assert imm_i(0xFFC12303) == -4    # lw x6, -4(x2)
+    assert imm_i(0x00100293) == 1     # addi x5, x0, 1
+    assert imm_i(0x00A00513) == 10    # addi a0, x0, 10
+    assert imm_s(0x00512623) == 12    # sw x5, 12(x2)
+    assert imm_j(0xFF5FF06F) == -12   # jal x0, -12 (from test_vector_top.mem)
+
+    #print("All immediate decoding assertions passed!")
