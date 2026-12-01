@@ -1,6 +1,13 @@
 import pytest
 from iss import ISS
 
+UNIMPLEMENTED_CASES = [
+    (0x407302B3, "0x407302B3"),  # R-type else: sub x5, x6, x7 (opcode 0x33, funct7 0x20)
+    (0x00000003, "0x00000003"),  # Top-level opcode else: lb x0, 0(x0) (opcode 0x03)
+    (0x00107293, "0x00107293"),  # I-type ALU else: andi x5, x0, 1 (opcode 0x13, funct3 0x7)
+    (0x00628463, "0x00628463"),  # Branch else: beq x5, x6, +8 (opcode 0x63, funct3 0x0)
+    (0x00100073, "0x00100073"),  # SYSTEM else: ebreak (opcode 0x73, non-ecall)
+]
 
 def test_loop_sum_and_retire_log():
     program = [
@@ -53,10 +60,10 @@ def test_x0_write_convention_and_signed_blt():
     assert cpu.regs[7] == 0  # proves signed BLT jumped over 0x10
 
 
-def test_unimplemented_raises_with_hex_word():
-    # sub x5, x6, x7 (0x407302B3) has funct7=0x20, not implemented yet
-    cpu = ISS([0x407302B3])
-    with pytest.raises(NotImplementedError, match="0x407302B3"):
+@pytest.mark.parametrize("word, expected_hex", UNIMPLEMENTED_CASES)
+def test_unimplemented_raises_with_hex_word(word, expected_hex):
+    cpu = ISS([word])
+    with pytest.raises(NotImplementedError, match=expected_hex):
         cpu.step()
 
 
