@@ -16,7 +16,6 @@ def test_encoding_helpers():
 
 
 # (name, instruction word, x1 value, x2 value, expected x3)
-# (name, instruction word, x1 value, x2 value, expected x3)
 ALU_CASES = [
     # --- R-type (opcode 0x33): Complete 20-cell table + extra edge cases ---
     ("add 0x80000000 + 1",         r_type(0x00, 2, 1, 0x0, 3), 0x80000000, 0x00000001, 0x80000001),
@@ -176,7 +175,7 @@ def test_x0_write_convention_and_signed_blt():
 
 
 def test_max_steps_stops_infinite_loop():
-    # blt  x5, x0, 0 (infinite self-branch when x5=-1, x6=0)
+    # blt  x5, x0, 0 (infinite self-branch when x5=-1, x0=0)
     program = [
         0xFFF00293,  # addi x5, x0, -1
         0x0002C063,  # blt  x5, x0, 0
