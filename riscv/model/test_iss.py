@@ -1,13 +1,109 @@
 import pytest
 from iss import ISS
 
-UNIMPLEMENTED_CASES = [
-    (0x407302B3, "0x407302B3"),  # R-type else: sub x5, x6, x7 (opcode 0x33, funct7 0x20)
-    (0x00000003, "0x00000003"),  # Top-level opcode else: lb x0, 0(x0) (opcode 0x03)
-    (0x00107293, "0x00107293"),  # I-type ALU else: andi x5, x0, 1 (opcode 0x13, funct3 0x7)
-    (0x00628463, "0x00628463"),  # Branch else: beq x5, x6, +8 (opcode 0x63, funct3 0x0)
-    (0x00100073, "0x00100073"),  # SYSTEM else: ebreak (opcode 0x73, non-ecall)
+
+def r_type(funct7, rs2, rs1, funct3, rd, opcode=0x33):
+    return (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+
+
+def i_type(imm, rs1, funct3, rd, opcode=0x13):
+    return ((imm & 0xFFF) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+
+
+def test_encoding_helpers():
+    assert r_type(0, 5, 6, 0, 6) == 0x00530333   # add x6, x6, x5
+    assert i_type(-1, 0, 0, 5) == 0xFFF00293     # addi x5, x0, -1
+
+
+# (name, instruction word, x1 value, x2 value, expected x3)
+ALU_CASES = [
+    # --- R-type (opcode 0x33): rd=x3, rs1=x1, rs2=x2 ---
+    ("add wrap 0xFFFFFFFF + 0x1F", r_type(0x00, 2, 1, 0x0, 3), 0xFFFFFFFF, 0x0000001F, 0x0000001E),
+    ("add wrap 0xFFFFFFFF + 1",    r_type(0x00, 2, 1, 0x0, 3), 0xFFFFFFFF, 0x00000001, 0x00000000),
+    ("add signed overflow",        r_type(0x00, 2, 1, 0x0, 3), 0x7FFFFFFF, 0x00000001, 0x80000000),
+    ("sub underflow",              r_type(0x20, 2, 1, 0x0, 3), 0x80000000, 0x00000001, 0x7FFFFFFF),
+    ("sub wrap",                   r_type(0x20, 2, 1, 0x0, 3), 0xFFFFFFFF, 0x0000001F, 0xFFFFFFE0),
+    ("sll shift out msb",          r_type(0x00, 2, 1, 0x1, 3), 0x80000000, 0x00000001, 0x00000000),
+    ("sll ignores upper rs2 bits", r_type(0x00, 2, 1, 0x1, 3), 0x00000001, 0xFFFFFF20, 0x00000001),
+    ("slt signed true",            r_type(0x00, 2, 1, 0x2, 3), 0x80000000, 0x00000001, 0x00000001),
+    ("slt signed false",           r_type(0x00, 2, 1, 0x2, 3), 0x00000001, 0xFFFFFFFF, 0x00000000),
+    ("sltu unsigned false",        r_type(0x00, 2, 1, 0x3, 3), 0x80000000, 0x00000001, 0x00000000),
+    ("sltu unsigned true",         r_type(0x00, 2, 1, 0x3, 3), 0x00000001, 0x80000000, 0x00000001),
+    ("xor",                        r_type(0x00, 2, 1, 0x4, 3), 0xFFFFFFFF, 0x0000001F, 0xFFFFFFE0),
+    ("srl by 1",                   r_type(0x00, 2, 1, 0x5, 3), 0x80000000, 0x00000001, 0x40000000),
+    ("sra by 1",                   r_type(0x20, 2, 1, 0x5, 3), 0x80000000, 0x00000001, 0xC0000000),
+    ("or",                         r_type(0x00, 2, 1, 0x6, 3), 0x80000000, 0x00000001, 0x80000001),
+    ("and",                        r_type(0x00, 2, 1, 0x7, 3), 0xFFFFFFFF, 0x0000001F, 0x0000001F),
+
+    # --- I-type ALU (opcode 0x13): rd=x3, rs1=x1 (or x0 for bit-30 check) ---
+    ("addi bit30 set (1024)",      i_type(1024, 0, 0x0, 3),    0x00000000, 0x00000000, 0x00000400),
+    ("addi wrap 0xFFFFFFFF + 1",   i_type(1,    1, 0x0, 3),    0xFFFFFFFF, 0x00000000, 0x00000000),
+    ("addi wrap 0x7FFFFFFF + 1",   i_type(1,    1, 0x0, 3),    0x7FFFFFFF, 0x00000000, 0x80000000),
+    ("slti negative < 0",          i_type(0,    1, 0x2, 3),    0xFFFFFFFF, 0x00000000, 0x00000001),
+    ("sltiu imm=-1 with 0",        i_type(-1,   1, 0x3, 3),    0x00000000, 0x00000000, 0x00000001),
+    ("sltiu imm=-1 with 0xFFFFFFFE", i_type(-1, 1, 0x3, 3),    0xFFFFFFFE, 0x00000000, 0x00000001),
+    ("sltiu imm=-1 with 0xFFFFFFFF", i_type(-1, 1, 0x3, 3),    0xFFFFFFFF, 0x00000000, 0x00000000),
+    ("xori not idiom (imm=-1)",    i_type(-1,   1, 0x4, 3),    0x12345678, 0x00000000, 0xEDCBA987),
+    ("ori sign-extended imm",      i_type(-16,  1, 0x6, 3),    0x00000005, 0x00000000, 0xFFFFFFF5),
+    ("andi sign-extended imm",     i_type(-16,  1, 0x7, 3),    0x1234567F, 0x00000000, 0x12345670),
+    ("slli by 31",                 i_type(31,   1, 0x1, 3),    0x00000001, 0x00000000, 0x80000000),
+    ("slli by 0",                  i_type(0,    1, 0x1, 3),    0x80000000, 0x00000000, 0x80000000),
+    ("srli 0x80000000 by 31",      i_type(31,   1, 0x5, 3),    0x80000000, 0x00000000, 0x00000001),
+    ("srli by 0",                  i_type(0,    1, 0x5, 3),    0x80000000, 0x00000000, 0x80000000),
+    ("srai 0x80000000 by 31",      i_type(0x400 | 31, 1, 0x5, 3), 0x80000000, 0x00000000, 0xFFFFFFFF),
+    ("srai by 0",                  i_type(0x400 | 0,  1, 0x5, 3), 0x80000000, 0x00000000, 0x80000000),
 ]
+
+
+@pytest.mark.parametrize(
+    "name, word, a, b, expected",
+    ALU_CASES,
+    ids=[case[0] for case in ALU_CASES],
+)
+def test_alu_operations(name, word, a, b, expected):
+    cpu = ISS([word])
+    cpu.regs[1] = a
+    cpu.regs[2] = b
+    cpu.step()
+    assert cpu.regs[3] == expected
+
+
+def test_addi_bit30_writes_x1():
+    # Explicit check for `addi x1, x0, 1024` (imm=0x400 sets inst[30]=1, i.e., funct7=0x20)
+    word = i_type(1024, 0, 0x0, 1)
+    cpu = ISS([word])
+    cpu.step()
+    assert cpu.regs[1] == 1024
+
+
+UNIMPLEMENTED_CASES = [
+    # R-type unsupported funct7 (M-extension MUL: funct7=0x01, funct3=0x0)
+    r_type(0x01, 2, 1, 0x0, 3),
+    # R-type unsupported funct7 on SLL (funct7=0x20 is invalid for SLL)
+    r_type(0x20, 2, 1, 0x1, 3),
+    # I-type SLLI with invalid funct7=0x20 (imm[11:5]=0x20)
+    i_type(0x400 | 1, 1, 0x1, 3),
+    # I-type SRLI/SRAI with invalid funct7=0x01
+    i_type(0x020 | 1, 1, 0x5, 3),
+    # Top-level unsupported opcode: lb x0, 0(x0) (opcode 0x03)
+    0x00000003,
+    # Unsupported branch funct3: beq x5, x6, +8 (opcode 0x63, funct3 0x0)
+    0x00628463,
+    # Unsupported SYSTEM instruction: ebreak (opcode 0x73, non-ecall)
+    0x00100073,
+]
+
+
+@pytest.mark.parametrize(
+    "word",
+    UNIMPLEMENTED_CASES,
+    ids=[f"0x{w:08X}" for w in UNIMPLEMENTED_CASES],
+)
+def test_unimplemented_raises_with_hex_word(word):
+    cpu = ISS([word])
+    with pytest.raises(NotImplementedError, match=f"0x{word:08X}"):
+        cpu.step()
+
 
 def test_loop_sum_and_retire_log():
     program = [
@@ -58,13 +154,6 @@ def test_x0_write_convention_and_signed_blt():
     assert log[0] == (0x00, 0x06300013, 0, 0, 0x04)
     assert cpu.regs[5] == 0xFFFFFFFF
     assert cpu.regs[7] == 0  # proves signed BLT jumped over 0x10
-
-
-@pytest.mark.parametrize("word, expected_hex", UNIMPLEMENTED_CASES)
-def test_unimplemented_raises_with_hex_word(word, expected_hex):
-    cpu = ISS([word])
-    with pytest.raises(NotImplementedError, match=expected_hex):
-        cpu.step()
 
 
 def test_max_steps_stops_infinite_loop():

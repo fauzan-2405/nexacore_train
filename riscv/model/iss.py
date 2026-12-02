@@ -45,18 +45,62 @@ class ISS:
         write_val = 0
 
         if dec.opcode == 0x13:  # OP-IMM (I-type ALU)
-            if dec.funct3 == 0x0:  # ADDI
-                write_rd = dec.rd
-                write_val = (self.regs[dec.rs1] + imm_i(word)) & MASK32
+            rs1_u = self.regs[dec.rs1]
+            imm = imm_i(word)          # Signed 12-bit Python int (-2048..2047)
+            imm_u = imm & MASK32       # Sign-extended to 32-bit unsigned
+            shamt = imm & 0x1F         # Equivalent to dec.rs2
+
+            write_rd = dec.rd
+            if dec.funct3 == 0x0:      # ADDI (no funct7 check)
+                write_val = (rs1_u + imm) & MASK32
+            elif dec.funct3 == 0x2:    # SLTI (no funct7 check)
+                write_val = (1 if sign_extend(rs1_u, 32) < imm else 0) & MASK32
+            elif dec.funct3 == 0x3:    # SLTIU (no funct7 check; imm sign-extended first, then unsigned compare)
+                write_val = (1 if rs1_u < imm_u else 0) & MASK32
+            elif dec.funct3 == 0x4:    # XORI (no funct7 check)
+                write_val = (rs1_u ^ imm_u) & MASK32
+            elif dec.funct3 == 0x6:    # ORI (no funct7 check)
+                write_val = (rs1_u | imm_u) & MASK32
+            elif dec.funct3 == 0x7:    # ANDI (no funct7 check)
+                write_val = (rs1_u & imm_u) & MASK32
+            elif dec.funct3 == 0x1 and dec.funct7 == 0x00:  # SLLI
+                write_val = (rs1_u << shamt) & MASK32
+            elif dec.funct3 == 0x5 and dec.funct7 == 0x00:  # SRLI
+                write_val = (rs1_u >> shamt) & MASK32
+            elif dec.funct3 == 0x5 and dec.funct7 == 0x20:  # SRAI
+                write_val = (sign_extend(rs1_u, 32) >> shamt) & MASK32
             else:
                 raise NotImplementedError(
-                    f"Unsupported I-type ALU funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{pc:08X}"
+                    f"Unsupported I-type ALU funct3=0x{dec.funct3:X}, funct7=0x{dec.funct7:02X} "
+                    f"in word 0x{word:08X} at PC 0x{pc:08X}"
                 )
 
         elif dec.opcode == 0x33:  # OP (R-type ALU)
-            if dec.funct3 == 0x0 and dec.funct7 == 0x00:  # ADD
-                write_rd = dec.rd
-                write_val = (self.regs[dec.rs1] + self.regs[dec.rs2]) & MASK32
+            rs1_u = self.regs[dec.rs1]
+            rs2_u = self.regs[dec.rs2]
+            shamt = rs2_u & 0x1F
+
+            write_rd = dec.rd
+            if dec.funct3 == 0x0 and dec.funct7 == 0x00:    # ADD
+                write_val = (rs1_u + rs2_u) & MASK32
+            elif dec.funct3 == 0x0 and dec.funct7 == 0x20:  # SUB
+                write_val = (rs1_u - rs2_u) & MASK32
+            elif dec.funct3 == 0x1 and dec.funct7 == 0x00:  # SLL
+                write_val = (rs1_u << shamt) & MASK32
+            elif dec.funct3 == 0x2 and dec.funct7 == 0x00:  # SLT
+                write_val = (1 if sign_extend(rs1_u, 32) < sign_extend(rs2_u, 32) else 0) & MASK32
+            elif dec.funct3 == 0x3 and dec.funct7 == 0x00:  # SLTU
+                write_val = (1 if rs1_u < rs2_u else 0) & MASK32
+            elif dec.funct3 == 0x4 and dec.funct7 == 0x00:  # XOR
+                write_val = (rs1_u ^ rs2_u) & MASK32
+            elif dec.funct3 == 0x5 and dec.funct7 == 0x00:  # SRL
+                write_val = (rs1_u >> shamt) & MASK32
+            elif dec.funct3 == 0x5 and dec.funct7 == 0x20:  # SRA
+                write_val = (sign_extend(rs1_u, 32) >> shamt) & MASK32
+            elif dec.funct3 == 0x6 and dec.funct7 == 0x00:  # OR
+                write_val = (rs1_u | rs2_u) & MASK32
+            elif dec.funct3 == 0x7 and dec.funct7 == 0x00:  # AND
+                write_val = (rs1_u & rs2_u) & MASK32
             else:
                 raise NotImplementedError(
                     f"Unsupported R-type funct3=0x{dec.funct3:X}, funct7=0x{dec.funct7:02X} "
