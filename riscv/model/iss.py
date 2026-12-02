@@ -1,7 +1,50 @@
 from typing import NamedTuple
-from riscv_decode import DecodedInstruction, decode, imm_i, imm_b, sign_extend
+from riscv_decode import DecodedInstruction, decode, imm_i, imm_b, imm_u, imm_j, sign_extend
 
 MASK32 = 0xFFFFFFFF
+
+
+def b_type(imm: int, rs2: int, rs1: int, funct3: int, opcode: int = 0x63) -> int:
+    """Encodes a B-type instruction word (inverse of imm_b)."""
+    if imm & 0x1:
+        raise ValueError(f"B-type immediate must be 2-byte aligned, got {imm}")
+    imm_12   = (imm >> 12) & 0x1
+    imm_11   = (imm >> 11) & 0x1
+    imm_10_5 = (imm >> 5) & 0x3F
+    imm_4_1  = (imm >> 1) & 0xF
+    return (
+        (imm_12 << 31)
+        | (imm_10_5 << 25)
+        | ((rs2 & 0x1F) << 20)
+        | ((rs1 & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | (imm_4_1 << 8)
+        | (imm_11 << 7)
+        | (opcode & 0x7F)
+    )
+
+
+def j_type(imm: int, rd: int, opcode: int = 0x6F) -> int:
+    """Encodes a J-type instruction word (inverse of imm_j)."""
+    if imm & 0x1:
+        raise ValueError(f"J-type immediate must be 2-byte aligned, got {imm}")
+    imm_20    = (imm >> 20) & 0x1
+    imm_19_12 = (imm >> 12) & 0xFF
+    imm_11    = (imm >> 11) & 0x1
+    imm_10_1  = (imm >> 1) & 0x3FF
+    return (
+        (imm_20 << 31)
+        | (imm_10_1 << 21)
+        | (imm_11 << 20)
+        | (imm_19_12 << 12)
+        | ((rd & 0x1F) << 7)
+        | (opcode & 0x7F)
+    )
+
+
+def u_type(imm20: int, rd: int, opcode: int) -> int:
+    """Encodes a U-type instruction word from a 20-bit upper immediate."""
+    return ((imm20 & 0xFFFFF) << 12) | ((rd & 0x1F) << 7) | (opcode & 0x7F)
 
 
 class RetireEntry(NamedTuple):
@@ -100,17 +143,58 @@ class ISS:
             )
         return dec.rd, val, next_pc
 
-    def _exec_branch(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+    def _exec_lui_auipc(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
         next_pc = (self.pc + 4) & MASK32
-        if dec.funct3 == 0x4:  # BLT (signed comparison)
-            rs1_signed = sign_extend(self.regs[dec.rs1], 32)
-            rs2_signed = sign_extend(self.regs[dec.rs2], 32)
-            if rs1_signed < rs2_signed:
-                next_pc = (self.pc + imm_b(word)) & MASK32
+        u_val = imm_u(word)
+        if dec.opcode == 0x37:    # LUI
+            val = u_val & MASK32
+        elif dec.opcode == 0x17:  # AUIPC
+            val = (self.pc + u_val) & MASK32
         else:
+            raise NotImplementedError(
+                f"Unexpected opcode 0x{dec.opcode:02X} in _exec_lui_auipc for word 0x{word:08X}"
+            )
+        return dec.rd, val, next_pc
+
+    def _exec_jal(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        link_val = (self.pc + 4) & MASK32
+        next_pc = (self.pc + imm_j(word)) & MASK32
+        return dec.rd, link_val, next_pc
+
+    def _exec_jalr(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        if dec.funct3 != 0x0:
+            raise NotImplementedError(
+                f"Unsupported JALR funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+        link_val = (self.pc + 4) & MASK32
+        # Clear LSB per RISC-V spec: target = (rs1 + imm_i) & ~1
+        next_pc = ((self.regs[dec.rs1] + imm_i(word)) & ~1) & MASK32
+        return dec.rd, link_val, next_pc
+
+    def _exec_branch(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        rs1_u = self.regs[dec.rs1]
+        rs2_u = self.regs[dec.rs2]
+        rs1_s = sign_extend(rs1_u, 32)
+        rs2_s = sign_extend(rs2_u, 32)
+
+        branch_cond = {
+            0x0: rs1_u == rs2_u,  # BEQ
+            0x1: rs1_u != rs2_u,  # BNE
+            0x4: rs1_s < rs2_s,   # BLT
+            0x5: rs1_s >= rs2_s,  # BGE
+            0x6: rs1_u < rs2_u,   # BLTU
+            0x7: rs1_u >= rs2_u,  # BGEU
+        }
+
+        if dec.funct3 not in branch_cond:
             raise NotImplementedError(
                 f"Unsupported branch funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{self.pc:08X}"
             )
+
+        if branch_cond[dec.funct3]:
+            next_pc = (self.pc + imm_b(word)) & MASK32
+        else:
+            next_pc = (self.pc + 4) & MASK32
         return 0, 0, next_pc
 
     def _exec_system(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
@@ -131,18 +215,24 @@ class ISS:
         word = self._fetch()
         dec = decode(word)
 
-        if dec.opcode == 0x13:    # OP-IMM
-            write_rd, write_val, next_pc = self._exec_op_imm(word, dec)
-        elif dec.opcode == 0x33:  # OP
-            write_rd, write_val, next_pc = self._exec_op(word, dec)
-        elif dec.opcode == 0x63:  # BRANCH
-            write_rd, write_val, next_pc = self._exec_branch(word, dec)
-        elif dec.opcode == 0x73:  # SYSTEM
-            write_rd, write_val, next_pc = self._exec_system(word, dec)
-        else:
+        dispatch = {
+            0x13: self._exec_op_imm,
+            0x33: self._exec_op,
+            0x37: self._exec_lui_auipc,
+            0x17: self._exec_lui_auipc,
+            0x6F: self._exec_jal,
+            0x67: self._exec_jalr,
+            0x63: self._exec_branch,
+            0x73: self._exec_system,
+        }
+
+        handler = dispatch.get(dec.opcode)
+        if handler is None:
             raise NotImplementedError(
                 f"Unsupported opcode=0x{dec.opcode:02X} in word 0x{word:08X} at PC 0x{pc:08X}"
             )
+
+        write_rd, write_val, next_pc = handler(word, dec)
 
         # Enforce retire & architectural x0 convention:
         # Non-writing instructions and any write targeting x0 report rd=0, rd_value=0
