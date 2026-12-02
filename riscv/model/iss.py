@@ -1,5 +1,5 @@
 from typing import NamedTuple
-from riscv_decode import decode, imm_i, imm_b, sign_extend
+from riscv_decode import DecodedInstruction, decode, imm_i, imm_b, sign_extend
 
 MASK32 = 0xFFFFFFFF
 
@@ -33,99 +33,112 @@ class ISS:
         return self.imem[idx]
 
     # ------------------------------------------------------------------
-    # Layer 2 & 3: Execute by Opcode & Retire Log Entry
+    # Layer 2: Opcode Execution Helpers -> (write_rd, write_val, next_pc)
+    # ------------------------------------------------------------------
+    def _exec_op_imm(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        next_pc = (self.pc + 4) & MASK32
+        rs1_u = self.regs[dec.rs1]
+        imm = imm_i(word)                # Signed 12-bit Python int (-2048..2047)
+        imm_masked = imm & MASK32        # Sign-extended to 32-bit unsigned
+        shamt = imm & 0x1F               # Equivalent to dec.rs2
+
+        if dec.funct3 == 0x0:            # ADDI (no funct7 check)
+            val = (rs1_u + imm) & MASK32
+        elif dec.funct3 == 0x2:          # SLTI (no funct7 check)
+            val = (1 if sign_extend(rs1_u, 32) < imm else 0) & MASK32
+        elif dec.funct3 == 0x3:          # SLTIU (no funct7 check)
+            val = (1 if rs1_u < imm_masked else 0) & MASK32
+        elif dec.funct3 == 0x4:          # XORI (no funct7 check)
+            val = (rs1_u ^ imm_masked) & MASK32
+        elif dec.funct3 == 0x6:          # ORI (no funct7 check)
+            val = (rs1_u | imm_masked) & MASK32
+        elif dec.funct3 == 0x7:          # ANDI (no funct7 check)
+            val = (rs1_u & imm_masked) & MASK32
+        elif dec.funct3 == 0x1 and dec.funct7 == 0x00:  # SLLI
+            val = (rs1_u << shamt) & MASK32
+        elif dec.funct3 == 0x5 and dec.funct7 == 0x00:  # SRLI
+            val = (rs1_u >> shamt) & MASK32
+        elif dec.funct3 == 0x5 and dec.funct7 == 0x20:  # SRAI
+            val = (sign_extend(rs1_u, 32) >> shamt) & MASK32
+        else:
+            raise NotImplementedError(
+                f"Unsupported I-type ALU funct3=0x{dec.funct3:X}, funct7=0x{dec.funct7:02X} "
+                f"in word 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+        return dec.rd, val, next_pc
+
+    def _exec_op(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        next_pc = (self.pc + 4) & MASK32
+        rs1_u = self.regs[dec.rs1]
+        rs2_u = self.regs[dec.rs2]
+        shamt = rs2_u & 0x1F
+
+        if dec.funct3 == 0x0 and dec.funct7 == 0x00:    # ADD
+            val = (rs1_u + rs2_u) & MASK32
+        elif dec.funct3 == 0x0 and dec.funct7 == 0x20:  # SUB
+            val = (rs1_u - rs2_u) & MASK32
+        elif dec.funct3 == 0x1 and dec.funct7 == 0x00:  # SLL
+            val = (rs1_u << shamt) & MASK32
+        elif dec.funct3 == 0x2 and dec.funct7 == 0x00:  # SLT
+            val = (1 if sign_extend(rs1_u, 32) < sign_extend(rs2_u, 32) else 0) & MASK32
+        elif dec.funct3 == 0x3 and dec.funct7 == 0x00:  # SLTU
+            val = (1 if rs1_u < rs2_u else 0) & MASK32
+        elif dec.funct3 == 0x4 and dec.funct7 == 0x00:  # XOR
+            val = (rs1_u ^ rs2_u) & MASK32
+        elif dec.funct3 == 0x5 and dec.funct7 == 0x00:  # SRL
+            val = (rs1_u >> shamt) & MASK32
+        elif dec.funct3 == 0x5 and dec.funct7 == 0x20:  # SRA
+            val = (sign_extend(rs1_u, 32) >> shamt) & MASK32
+        elif dec.funct3 == 0x6 and dec.funct7 == 0x00:  # OR
+            val = (rs1_u | rs2_u) & MASK32
+        elif dec.funct3 == 0x7 and dec.funct7 == 0x00:  # AND
+            val = (rs1_u & rs2_u) & MASK32
+        else:
+            raise NotImplementedError(
+                f"Unsupported R-type funct3=0x{dec.funct3:X}, funct7=0x{dec.funct7:02X} "
+                f"in word 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+        return dec.rd, val, next_pc
+
+    def _exec_branch(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        next_pc = (self.pc + 4) & MASK32
+        if dec.funct3 == 0x4:  # BLT (signed comparison)
+            rs1_signed = sign_extend(self.regs[dec.rs1], 32)
+            rs2_signed = sign_extend(self.regs[dec.rs2], 32)
+            if rs1_signed < rs2_signed:
+                next_pc = (self.pc + imm_b(word)) & MASK32
+        else:
+            raise NotImplementedError(
+                f"Unsupported branch funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+        return 0, 0, next_pc
+
+    def _exec_system(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        next_pc = (self.pc + 4) & MASK32
+        if word == 0x00000073:  # ECALL (imm12=0, rs1=0, funct3=0, rd=0)
+            self.halted = True
+        else:
+            raise NotImplementedError(
+                f"Unsupported SYSTEM instruction 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+        return 0, 0, next_pc
+
+    # ------------------------------------------------------------------
+    # Layer 3: Step Dispatch, State Commit & Retire Log
     # ------------------------------------------------------------------
     def step(self) -> RetireEntry:
         pc = self.pc
         word = self._fetch()
         dec = decode(word)
 
-        next_pc = (pc + 4) & MASK32
-        write_rd = 0
-        write_val = 0
-
-        if dec.opcode == 0x13:  # OP-IMM (I-type ALU)
-            rs1_u = self.regs[dec.rs1]
-            imm = imm_i(word)          # Signed 12-bit Python int (-2048..2047)
-            imm_u = imm & MASK32       # Sign-extended to 32-bit unsigned
-            shamt = imm & 0x1F         # Equivalent to dec.rs2
-
-            write_rd = dec.rd
-            if dec.funct3 == 0x0:      # ADDI (no funct7 check)
-                write_val = (rs1_u + imm) & MASK32
-            elif dec.funct3 == 0x2:    # SLTI (no funct7 check)
-                write_val = (1 if sign_extend(rs1_u, 32) < imm else 0) & MASK32
-            elif dec.funct3 == 0x3:    # SLTIU (no funct7 check; imm sign-extended first, then unsigned compare)
-                write_val = (1 if rs1_u < imm_u else 0) & MASK32
-            elif dec.funct3 == 0x4:    # XORI (no funct7 check)
-                write_val = (rs1_u ^ imm_u) & MASK32
-            elif dec.funct3 == 0x6:    # ORI (no funct7 check)
-                write_val = (rs1_u | imm_u) & MASK32
-            elif dec.funct3 == 0x7:    # ANDI (no funct7 check)
-                write_val = (rs1_u & imm_u) & MASK32
-            elif dec.funct3 == 0x1 and dec.funct7 == 0x00:  # SLLI
-                write_val = (rs1_u << shamt) & MASK32
-            elif dec.funct3 == 0x5 and dec.funct7 == 0x00:  # SRLI
-                write_val = (rs1_u >> shamt) & MASK32
-            elif dec.funct3 == 0x5 and dec.funct7 == 0x20:  # SRAI
-                write_val = (sign_extend(rs1_u, 32) >> shamt) & MASK32
-            else:
-                raise NotImplementedError(
-                    f"Unsupported I-type ALU funct3=0x{dec.funct3:X}, funct7=0x{dec.funct7:02X} "
-                    f"in word 0x{word:08X} at PC 0x{pc:08X}"
-                )
-
-        elif dec.opcode == 0x33:  # OP (R-type ALU)
-            rs1_u = self.regs[dec.rs1]
-            rs2_u = self.regs[dec.rs2]
-            shamt = rs2_u & 0x1F
-
-            write_rd = dec.rd
-            if dec.funct3 == 0x0 and dec.funct7 == 0x00:    # ADD
-                write_val = (rs1_u + rs2_u) & MASK32
-            elif dec.funct3 == 0x0 and dec.funct7 == 0x20:  # SUB
-                write_val = (rs1_u - rs2_u) & MASK32
-            elif dec.funct3 == 0x1 and dec.funct7 == 0x00:  # SLL
-                write_val = (rs1_u << shamt) & MASK32
-            elif dec.funct3 == 0x2 and dec.funct7 == 0x00:  # SLT
-                write_val = (1 if sign_extend(rs1_u, 32) < sign_extend(rs2_u, 32) else 0) & MASK32
-            elif dec.funct3 == 0x3 and dec.funct7 == 0x00:  # SLTU
-                write_val = (1 if rs1_u < rs2_u else 0) & MASK32
-            elif dec.funct3 == 0x4 and dec.funct7 == 0x00:  # XOR
-                write_val = (rs1_u ^ rs2_u) & MASK32
-            elif dec.funct3 == 0x5 and dec.funct7 == 0x00:  # SRL
-                write_val = (rs1_u >> shamt) & MASK32
-            elif dec.funct3 == 0x5 and dec.funct7 == 0x20:  # SRA
-                write_val = (sign_extend(rs1_u, 32) >> shamt) & MASK32
-            elif dec.funct3 == 0x6 and dec.funct7 == 0x00:  # OR
-                write_val = (rs1_u | rs2_u) & MASK32
-            elif dec.funct3 == 0x7 and dec.funct7 == 0x00:  # AND
-                write_val = (rs1_u & rs2_u) & MASK32
-            else:
-                raise NotImplementedError(
-                    f"Unsupported R-type funct3=0x{dec.funct3:X}, funct7=0x{dec.funct7:02X} "
-                    f"in word 0x{word:08X} at PC 0x{pc:08X}"
-                )
-
+        if dec.opcode == 0x13:    # OP-IMM
+            write_rd, write_val, next_pc = self._exec_op_imm(word, dec)
+        elif dec.opcode == 0x33:  # OP
+            write_rd, write_val, next_pc = self._exec_op(word, dec)
         elif dec.opcode == 0x63:  # BRANCH
-            if dec.funct3 == 0x4:  # BLT (signed comparison)
-                rs1_signed = sign_extend(self.regs[dec.rs1], 32)
-                rs2_signed = sign_extend(self.regs[dec.rs2], 32)
-                if rs1_signed < rs2_signed:
-                    next_pc = (pc + imm_b(word)) & MASK32
-            else:
-                raise NotImplementedError(
-                    f"Unsupported branch funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{pc:08X}"
-                )
-
+            write_rd, write_val, next_pc = self._exec_branch(word, dec)
         elif dec.opcode == 0x73:  # SYSTEM
-            if word == 0x00000073:  # ECALL (imm12=0, rs1=0, funct3=0, rd=0)
-                self.halted = True
-            else:
-                raise NotImplementedError(
-                    f"Unsupported SYSTEM instruction 0x{word:08X} at PC 0x{pc:08X}"
-                )
-
+            write_rd, write_val, next_pc = self._exec_system(word, dec)
         else:
             raise NotImplementedError(
                 f"Unsupported opcode=0x{dec.opcode:02X} in word 0x{word:08X} at PC 0x{pc:08X}"
@@ -142,6 +155,11 @@ class ISS:
             self.regs[retire_rd] = retire_val
 
         self.pc = next_pc
+
+        # Architectural 32-bit unsigned & x0 invariants
+        assert self.regs[0] == 0 and all(0 <= r <= MASK32 for r in self.regs)
+        assert 0 <= self.pc <= MASK32
+
         return RetireEntry(pc, word, retire_rd, retire_val, next_pc)
 
     def run(self, max_steps: int = 1000) -> list[RetireEntry]:
