@@ -1,6 +1,8 @@
+import random
 import pytest
 from riscv_decode import imm_b, imm_j
 from riscv_encode import r_type, i_type, b_type, u_type, j_type
+from alu_ref import alu_ref
 from iss import ISS
 
 
@@ -401,3 +403,49 @@ def test_max_steps_stops_infinite_loop():
     cpu = ISS(program)
     with pytest.raises(RuntimeError, match="max_steps=10"):
         cpu.run(max_steps=10)
+
+# Test if the alu_ref matches with the iss
+R_TYPE_ALU_OPS = [
+    ("ADD",  0x00, 0x0),
+    ("SUB",  0x20, 0x0),
+    ("SLL",  0x00, 0x1),
+    ("SLT",  0x00, 0x2),
+    ("SLTU", 0x00, 0x3),
+    ("XOR",  0x00, 0x4),
+    ("SRL",  0x00, 0x5),
+    ("SRA",  0x20, 0x5),
+    ("OR",   0x00, 0x6),
+    ("AND",  0x00, 0x7),
+]
+
+
+@pytest.mark.parametrize(
+    "name, funct7, funct3",
+    R_TYPE_ALU_OPS,
+    ids=[op[0] for op in R_TYPE_ALU_OPS],
+)
+def test_iss_matches_alu_ref(name, funct7, funct3):
+    rng = random.Random(2026)
+    alu_op = ((funct7 >> 5) << 3) | funct3
+    word = r_type(funct7, rs2=2, rs1=1, funct3=funct3, rd=3)
+
+    # Include edge-case pairs alongside 50 random 32-bit pairs
+    pairs = [
+        (0x00000000, 0x00000000),
+        (0x80000000, 0x00000001),
+        (0xFFFFFFFF, 0x0000001F),
+        (0x80000000, 0x7FFFFFFF),
+        (0x7FFFFFFF, 0x80000000),
+    ] + [(rng.getrandbits(32), rng.getrandbits(32)) for _ in range(50)]
+
+    for a, b in pairs:
+        cpu = ISS([word])
+        cpu.regs[1] = a
+        cpu.regs[2] = b
+        cpu.step()
+
+        expected = alu_ref(alu_op, a, b)
+        assert cpu.regs[3] == expected, (
+            f"{name} mismatch for a=0x{a:08X}, b=0x{b:08X}: "
+            f"ISS=0x{cpu.regs[3]:08X}, alu_ref=0x{expected:08X}"
+        )
