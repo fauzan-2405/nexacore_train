@@ -1,0 +1,55 @@
+import pytest
+from alu_ref import (
+    ALU_ADD,
+    ALU_SUB,
+    ALU_SLL,
+    ALU_SLT,
+    ALU_SLTU,
+    ALU_XOR,
+    ALU_SRL,
+    ALU_SRA,
+    ALU_OR,
+    ALU_AND,
+    alu_ref,
+)
+
+# (name, alu_op, a, b, expected)
+ALU_REF_CASES = [
+    # --- Column 1: a = 0x80000000, b = 0x00000001 ---
+    ("ADD  (0x80000000, 0x00000001)", ALU_ADD,  0x80000000, 0x00000001, 0x80000001),
+    ("SUB  (0x80000000, 0x00000001)", ALU_SUB,  0x80000000, 0x00000001, 0x7FFFFFFF),
+    ("SLL  (0x80000000, 0x00000001)", ALU_SLL,  0x80000000, 0x00000001, 0x00000000),
+    ("SLT  (0x80000000, 0x00000001)", ALU_SLT,  0x80000000, 0x00000001, 0x00000001),
+    ("SLTU (0x80000000, 0x00000001)", ALU_SLTU, 0x80000000, 0x00000001, 0x00000000),
+    ("XOR  (0x80000000, 0x00000001)", ALU_XOR,  0x80000000, 0x00000001, 0x80000001),
+    ("SRL  (0x80000000, 0x00000001)", ALU_SRL,  0x80000000, 0x00000001, 0x40000000),
+    ("SRA  (0x80000000, 0x00000001)", ALU_SRA,  0x80000000, 0x00000001, 0xC0000000),
+    ("OR   (0x80000000, 0x00000001)", ALU_OR,   0x80000000, 0x00000001, 0x80000001),
+    ("AND  (0x80000000, 0x00000001)", ALU_AND,  0x80000000, 0x00000001, 0x00000000),
+
+    # --- Column 2: a = 0xFFFFFFFF, b = 0x0000001F ---
+    ("ADD  (0xFFFFFFFF, 0x0000001F)", ALU_ADD,  0xFFFFFFFF, 0x0000001F, 0x0000001E),
+    ("SUB  (0xFFFFFFFF, 0x0000001F)", ALU_SUB,  0xFFFFFFFF, 0x0000001F, 0xFFFFFFE0),
+    ("SLL  (0xFFFFFFFF, 0x0000001F)", ALU_SLL,  0xFFFFFFFF, 0x0000001F, 0x80000000),
+    ("SLT  (0xFFFFFFFF, 0x0000001F)", ALU_SLT,  0xFFFFFFFF, 0x0000001F, 0x00000001),
+    ("SLTU (0xFFFFFFFF, 0x0000001F)", ALU_SLTU, 0xFFFFFFFF, 0x0000001F, 0x00000000),
+    ("XOR  (0xFFFFFFFF, 0x0000001F)", ALU_XOR,  0xFFFFFFFF, 0x0000001F, 0xFFFFFFE0),
+    ("SRL  (0xFFFFFFFF, 0x0000001F)", ALU_SRL,  0xFFFFFFFF, 0x0000001F, 0x00000001),
+    ("SRA  (0xFFFFFFFF, 0x0000001F)", ALU_SRA,  0xFFFFFFFF, 0x0000001F, 0xFFFFFFFF),
+    ("OR   (0xFFFFFFFF, 0x0000001F)", ALU_OR,   0xFFFFFFFF, 0x0000001F, 0xFFFFFFFF),
+    ("AND  (0xFFFFFFFF, 0x0000001F)", ALU_AND,  0xFFFFFFFF, 0x0000001F, 0x0000001F),
+]
+
+
+@pytest.mark.parametrize(
+    "name, alu_op, a, b, expected",
+    ALU_REF_CASES,
+    ids=[case[0] for case in ALU_REF_CASES],
+)
+def test_alu_ref_table(name, alu_op, a, b, expected):
+    assert alu_ref(alu_op, a, b) == expected
+
+
+@pytest.mark.parametrize("unassigned_op", [0x9, 0xA, 0xB, 0xC, 0xE, 0xF])
+def test_alu_ref_unassigned_ops_return_zero(unassigned_op):
+    assert alu_ref(unassigned_op, 0xFFFFFFFF, 0x12345678) == 0
