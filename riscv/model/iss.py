@@ -1,50 +1,7 @@
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 from riscv_decode import DecodedInstruction, decode, imm_i, imm_b, imm_u, imm_j, sign_extend
 
 MASK32 = 0xFFFFFFFF
-
-
-def b_type(imm: int, rs2: int, rs1: int, funct3: int, opcode: int = 0x63) -> int:
-    """Encodes a B-type instruction word (inverse of imm_b)."""
-    if imm & 0x1:
-        raise ValueError(f"B-type immediate must be 2-byte aligned, got {imm}")
-    imm_12   = (imm >> 12) & 0x1
-    imm_11   = (imm >> 11) & 0x1
-    imm_10_5 = (imm >> 5) & 0x3F
-    imm_4_1  = (imm >> 1) & 0xF
-    return (
-        (imm_12 << 31)
-        | (imm_10_5 << 25)
-        | ((rs2 & 0x1F) << 20)
-        | ((rs1 & 0x1F) << 15)
-        | ((funct3 & 0x7) << 12)
-        | (imm_4_1 << 8)
-        | (imm_11 << 7)
-        | (opcode & 0x7F)
-    )
-
-
-def j_type(imm: int, rd: int, opcode: int = 0x6F) -> int:
-    """Encodes a J-type instruction word (inverse of imm_j)."""
-    if imm & 0x1:
-        raise ValueError(f"J-type immediate must be 2-byte aligned, got {imm}")
-    imm_20    = (imm >> 20) & 0x1
-    imm_19_12 = (imm >> 12) & 0xFF
-    imm_11    = (imm >> 11) & 0x1
-    imm_10_1  = (imm >> 1) & 0x3FF
-    return (
-        (imm_20 << 31)
-        | (imm_10_1 << 21)
-        | (imm_11 << 20)
-        | (imm_19_12 << 12)
-        | ((rd & 0x1F) << 7)
-        | (opcode & 0x7F)
-    )
-
-
-def u_type(imm20: int, rd: int, opcode: int) -> int:
-    """Encodes a U-type instruction word from a 20-bit upper immediate."""
-    return ((imm20 & 0xFFFFF) << 12) | ((rd & 0x1F) << 7) | (opcode & 0x7F)
 
 
 class RetireEntry(NamedTuple):
@@ -64,6 +21,16 @@ class ISS:
         self.regs: list[int] = [0] * 32  # 32 unsigned 32-bit registers
         self.imem: list[int] = [w & MASK32 for w in imem]
         self.halted: bool = False
+        self._dispatch: dict[int, Callable[[int, DecodedInstruction], tuple[int, int, int]]] = {
+            0x13: self._exec_op_imm,
+            0x33: self._exec_op,
+            0x37: self._exec_lui_auipc,
+            0x17: self._exec_lui_auipc,
+            0x6F: self._exec_jal,
+            0x67: self._exec_jalr,
+            0x63: self._exec_branch,
+            0x73: self._exec_system,
+        }
 
     def _fetch(self) -> int:
         if self.pc & 0x3:
@@ -215,18 +182,7 @@ class ISS:
         word = self._fetch()
         dec = decode(word)
 
-        dispatch = {
-            0x13: self._exec_op_imm,
-            0x33: self._exec_op,
-            0x37: self._exec_lui_auipc,
-            0x17: self._exec_lui_auipc,
-            0x6F: self._exec_jal,
-            0x67: self._exec_jalr,
-            0x63: self._exec_branch,
-            0x73: self._exec_system,
-        }
-
-        handler = dispatch.get(dec.opcode)
+        handler = self._dispatch.get(dec.opcode)
         if handler is None:
             raise NotImplementedError(
                 f"Unsupported opcode=0x{dec.opcode:02X} in word 0x{word:08X} at PC 0x{pc:08X}"
