@@ -32,7 +32,7 @@ module alu_rv32i (
             ALU_XOR:  result = a ^ b;
             
             ALU_SRL:  result = a >> b[4:0]; // Real one
-            //ALU_SRL:  result = $signed(a) >> b[4:0]; // Deliberate bug
+            //ALU_SRL:  result = $signed(a) >>> b[4:0]; // Deliberate bug
             
             ALU_SRA:  result = $signed(a) >>> b[4:0]; // Real one
             //ALU_SRA:  result = a >>> b[4:0];   // Deliberate bug
