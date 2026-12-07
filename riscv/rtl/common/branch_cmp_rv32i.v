@@ -27,14 +27,18 @@ module branch_cmp_rv32i (
         case (funct3)
             BR_BEQ:  cond = (rs1 == rs2);
             BR_BNE:  cond = (rs1 != rs2);
-            BR_BLT:  cond = ($signed(rs1) <  $signed(rs2));
+            
+            BR_BLT:  cond = ($signed(rs1) <  $signed(rs2)); // Real
+            //BR_BLT:  cond = ((rs1) < (rs2)); // Deliberate bug
+            
             BR_BGE:  cond = ($signed(rs1) >= $signed(rs2));
             BR_BLTU: cond = (rs1 <  rs2);
             BR_BGEU: cond = (rs1 >= rs2);
             default: cond = 1'b0;  // Unassigned funct3 codes 010 and 011
         endcase
 
-        taken = branch_en & cond;
+        //taken = branch_en & cond;   // Real
+        taken = cond;   // Deliberate bug
     end
 
 endmodule
