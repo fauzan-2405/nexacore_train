@@ -1,51 +1,45 @@
-"""Golden reference model for a RISC-V branch comparator."""
+"""Reference model for the 32-bit RV32I branch comparator."""
+
+from riscv_decode import sign_extend
+
+MASK32 = 0xFFFFFFFF
+
+BR_BEQ  = 0x0  # 0b000
+BR_BNE  = 0x1  # 0b001
+BR_BLT  = 0x4  # 0b100
+BR_BGE  = 0x5  # 0b101
+BR_BLTU = 0x6  # 0b110
+BR_BGEU = 0x7  # 0b111
 
 
-def _to_u32(val: int) -> int:
-    """Mask an integer to an unsigned 32-bit value [0, 2**32 - 1]."""
-    return val & 0xFFFFFFFF
+def branch_ref(funct3: int, a: int, b: int, branch_en: int = 1) -> int:
+    """Evaluate RV32I branch condition.
 
-
-def _to_s32(val: int) -> int:
-    """Interpret a 32-bit value as a signed two's-complement integer."""
-    u = _to_u32(val)
-    return u - 0x100000000 if (u & 0x80000000) else u
-
-
-def branch_ref(funct3: int, a: int, b: int) -> int:
+    Returns 1 if `branch_en` is 1 and the condition specified by `funct3` holds,
+    otherwise returns 0 (including for unassigned `funct3` codes 2 and 3).
     """
-    Evaluate RISC-V branch condition for 32-bit operands `a` and `b`.
+    if not (branch_en & 0x1):
+        return 0
 
-    funct3 encodings:
-      0b000 (0): BEQ  - equal
-      0b001 (1): BNE  - not equal
-      0b010 (2): reserved -> 0
-      0b011 (3): reserved -> 0
-      0b100 (4): BLT  - signed less than (a < b)
-      0b101 (5): BGE  - signed greater than or equal (a >= b)
-      0b110 (6): BLTU - unsigned less than (a < b)
-      0b111 (7): BGEU - unsigned greater than or equal (a >= b)
-
-    Returns:
-      1 if the branch condition holds, else 0.
-    """
     fn = funct3 & 0x7
-    ua, ub = _to_u32(a), _to_u32(b)
-    sa, sb = _to_s32(a), _to_s32(b)
+    a_u = a & MASK32
+    b_u = b & MASK32
+    a_s = sign_extend(a_u, 32)
+    b_s = sign_extend(b_u, 32)
 
-    if fn == 0b000:  # BEQ
-        taken = ua == ub
-    elif fn == 0b001:  # BNE
-        taken = ua != ub
-    elif fn == 0b100:  # BLT (signed)
-        taken = sa < sb
-    elif fn == 0b101:  # BGE (signed)
-        taken = sa >= sb
-    elif fn == 0b110:  # BLTU (unsigned)
-        taken = ua < ub
-    elif fn == 0b111:  # BGEU (unsigned)
-        taken = ua >= ub
-    else:  # 0b010, 0b011
+    if fn == BR_BEQ:
+        taken = a_u == b_u
+    elif fn == BR_BNE:
+        taken = a_u != b_u
+    elif fn == BR_BLT:
+        taken = a_s < b_s
+    elif fn == BR_BGE:
+        taken = a_s >= b_s
+    elif fn == BR_BLTU:
+        taken = a_u < b_u
+    elif fn == BR_BGEU:
+        taken = a_u >= b_u
+    else:
         taken = False
 
     return 1 if taken else 0
