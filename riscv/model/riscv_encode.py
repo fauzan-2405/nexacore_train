@@ -21,6 +21,20 @@ def i_type(imm: int, rs1: int, funct3: int, rd: int, opcode: int = 0x13) -> int:
     )
 
 
+def s_type(imm: int, rs2: int, rs1: int, funct3: int, opcode: int = 0x23) -> int:
+    """Encodes a 32-bit S-type instruction word (inverse of imm_s)."""
+    imm_11_5 = (imm >> 5) & 0x7F
+    imm_4_0  = imm & 0x1F
+    return (
+        (imm_11_5 << 25)
+        | ((rs2 & 0x1F) << 20)
+        | ((rs1 & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | (imm_4_0 << 7)
+        | (opcode & 0x7F)
+    )
+
+
 def b_type(imm: int, rs2: int, rs1: int, funct3: int, opcode: int = 0x63) -> int:
     """Encodes a 32-bit B-type instruction word (inverse of imm_b)."""
     if imm & 0x1:
