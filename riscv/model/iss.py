@@ -1,5 +1,14 @@
 from typing import Callable, NamedTuple
-from riscv_decode import DecodedInstruction, decode, imm_i, imm_b, imm_u, imm_j, sign_extend
+from riscv_decode import (
+    DecodedInstruction,
+    decode,
+    imm_i,
+    imm_s,
+    imm_b,
+    imm_u,
+    imm_j,
+    sign_extend,
+)
 
 MASK32 = 0xFFFFFFFF
 
@@ -10,17 +19,27 @@ class RetireEntry(NamedTuple):
     rd: int
     rd_value: int
     next_pc: int
+    mem_we: int = 0
+    mem_addr: int = 0
+    mem_data: int = 0
 
 
 class ISS:
     # ------------------------------------------------------------------
-    # Layer 1: Architectural State & Fetch/Decode
+    # Layer 1: Architectural State, Memory Helpers & Fetch/Decode
     # ------------------------------------------------------------------
     def __init__(self, imem: list[int], start_pc: int = 0) -> None:
         self.pc: int = start_pc & MASK32
         self.regs: list[int] = [0] * 32  # 32 unsigned 32-bit registers
         self.imem: list[int] = [w & MASK32 for w in imem]
+        self.dmem: dict[int, int] = {}   # Byte-addressed data memory: addr -> byte (0..255)
         self.halted: bool = False
+
+        # Per-step store retire tracking
+        self._step_mem_we: int = 0
+        self._step_mem_addr: int = 0
+        self._step_mem_data: int = 0
+
         self._dispatch: dict[int, Callable[[int, DecodedInstruction], tuple[int, int, int]]] = {
             0x13: self._exec_op_imm,
             0x33: self._exec_op,
@@ -29,6 +48,8 @@ class ISS:
             0x6F: self._exec_jal,
             0x67: self._exec_jalr,
             0x63: self._exec_branch,
+            0x03: self._exec_load,
+            0x23: self._exec_store,
             0x73: self._exec_system,
         }
 
@@ -41,6 +62,30 @@ class ISS:
                 f"PC 0x{self.pc:08X} (word index {idx}) out of imem bounds (len={len(self.imem)})"
             )
         return self.imem[idx]
+
+    def _check_alignment(self, addr: int, size: int) -> None:
+        if size == 2 and (addr & 0x1):
+            raise ValueError(f"Misaligned halfword access at address 0x{addr:08X}")
+        if size == 4 and (addr & 0x3):
+            raise ValueError(f"Misaligned word access at address 0x{addr:08X}")
+
+    def _read_mem(self, addr: int, size: int) -> int:
+        """Read `size` bytes (1, 2, or 4) little-endian as an unsigned integer."""
+        addr &= MASK32
+        self._check_alignment(addr, size)
+        val = 0
+        for i in range(size):
+            byte_addr = (addr + i) & MASK32
+            val |= (self.dmem.get(byte_addr, 0) & 0xFF) << (8 * i)
+        return val
+
+    def _write_mem(self, addr: int, size: int, value: int) -> None:
+        """Write the lowest `size` bytes (1, 2, or 4) of `value` little-endian."""
+        addr &= MASK32
+        self._check_alignment(addr, size)
+        for i in range(size):
+            byte_addr = (addr + i) & MASK32
+            self.dmem[byte_addr] = (value >> (8 * i)) & 0xFF
 
     # ------------------------------------------------------------------
     # Layer 2: Opcode Execution Helpers -> (write_rd, write_val, next_pc)
@@ -164,6 +209,52 @@ class ISS:
             next_pc = (self.pc + 4) & MASK32
         return 0, 0, next_pc
 
+    def _exec_load(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        next_pc = (self.pc + 4) & MASK32
+        addr = (self.regs[dec.rs1] + imm_i(word)) & MASK32
+
+        if dec.funct3 == 0x0:    # LB (sign-extend 8-bit)
+            raw = self._read_mem(addr, 1)
+            val = sign_extend(raw, 8) & MASK32
+        elif dec.funct3 == 0x1:  # LH (sign-extend 16-bit)
+            raw = self._read_mem(addr, 2)
+            val = sign_extend(raw, 16) & MASK32
+        elif dec.funct3 == 0x2:  # LW (32-bit)
+            val = self._read_mem(addr, 4) & MASK32
+        elif dec.funct3 == 0x4:  # LBU (zero-extend 8-bit)
+            val = self._read_mem(addr, 1) & MASK32
+        elif dec.funct3 == 0x5:  # LHU (zero-extend 16-bit)
+            val = self._read_mem(addr, 2) & MASK32
+        else:
+            raise NotImplementedError(
+                f"Unsupported LOAD funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+        return dec.rd, val, next_pc
+
+    def _exec_store(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        next_pc = (self.pc + 4) & MASK32
+        addr = (self.regs[dec.rs1] + imm_s(word)) & MASK32
+        rs2_u = self.regs[dec.rs2]
+
+        if dec.funct3 == 0x0:    # SB
+            size, mask = 1, 0xFF
+        elif dec.funct3 == 0x1:  # SH
+            size, mask = 2, 0xFFFF
+        elif dec.funct3 == 0x2:  # SW
+            size, mask = 4, MASK32
+        else:
+            raise NotImplementedError(
+                f"Unsupported STORE funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+
+        store_data = rs2_u & mask
+        self._write_mem(addr, size, store_data)
+
+        self._step_mem_we = 1
+        self._step_mem_addr = addr
+        self._step_mem_data = store_data
+        return 0, 0, next_pc
+
     def _exec_system(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
         next_pc = (self.pc + 4) & MASK32
         if word == 0x00000073:  # ECALL (imm12=0, rs1=0, funct3=0, rd=0)
@@ -181,6 +272,10 @@ class ISS:
         pc = self.pc
         word = self._fetch()
         dec = decode(word)
+
+        self._step_mem_we = 0
+        self._step_mem_addr = 0
+        self._step_mem_data = 0
 
         handler = self._dispatch.get(dec.opcode)
         if handler is None:
@@ -206,7 +301,16 @@ class ISS:
         assert self.regs[0] == 0 and all(0 <= r <= MASK32 for r in self.regs)
         assert 0 <= self.pc <= MASK32
 
-        return RetireEntry(pc, word, retire_rd, retire_val, next_pc)
+        return RetireEntry(
+            pc,
+            word,
+            retire_rd,
+            retire_val,
+            next_pc,
+            self._step_mem_we,
+            self._step_mem_addr,
+            self._step_mem_data,
+        )
 
     def run(self, max_steps: int = 1000) -> list[RetireEntry]:
         log: list[RetireEntry] = []
