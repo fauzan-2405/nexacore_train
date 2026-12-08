@@ -400,16 +400,48 @@ def test_sb_sh_partial_overwrites_and_positive_sign_ext():
     assert log[7] == RetireEntry(0x1C, program[7], 0, 0, 0x20, 0, 0, 0)
 
 
+# (name, funct3, addr, expected)
+LOAD_EXTENSION_TABLE = [
+    ("lb  addr=0 (0x01 -> sign)",   0x0, 0, 0x00000001),
+    ("lb  addr=1 (0x7F -> sign)",   0x0, 1, 0x0000007F),
+    ("lb  addr=2 (0xFF -> sign)",   0x0, 2, 0xFFFFFFFF),
+    ("lb  addr=3 (0x80 -> sign)",   0x0, 3, 0xFFFFFF80),
+    ("lbu addr=0 (0x01 -> zero)",   0x4, 0, 0x00000001),
+    ("lbu addr=1 (0x7F -> zero)",   0x4, 1, 0x0000007F),
+    ("lbu addr=2 (0xFF -> zero)",   0x4, 2, 0x000000FF),
+    ("lbu addr=3 (0x80 -> zero)",   0x4, 3, 0x00000080),
+    ("lh  addr=0 (0x7F01 -> sign)", 0x1, 0, 0x00007F01),
+    ("lh  addr=2 (0x80FF -> sign)", 0x1, 2, 0xFFFF80FF),
+    ("lhu addr=0 (0x7F01 -> zero)", 0x5, 0, 0x00007F01),
+    ("lhu addr=2 (0x80FF -> zero)", 0x5, 2, 0x000080FF),
+]
+
+
+@pytest.mark.parametrize(
+    "name, funct3, addr, expected",
+    LOAD_EXTENSION_TABLE,
+    ids=[row[0] for row in LOAD_EXTENSION_TABLE],
+)
+def test_load_sign_and_zero_extension_table(name, funct3, addr, expected):
+    word = i_type(addr, rs1=0, funct3=funct3, rd=3, opcode=0x03)
+    cpu = ISS([word])
+    cpu.dmem = {0: 0x01, 1: 0x7F, 2: 0xFF, 3: 0x80}
+
+    ret = cpu.step()
+    assert cpu.regs[3] == expected
+    assert ret == RetireEntry(0x00, word, 3, expected, 0x04, 0, 0, 0)
+
+
 @pytest.mark.parametrize(
     "name, word, addr",
     [
-        ("lh odd addr",       i_type(1, rs1=1, funct3=0x1, rd=2, opcode=0x03), 0x101),
-        ("lhu odd addr",      i_type(3, rs1=1, funct3=0x5, rd=2, opcode=0x03), 0x103),
-        ("lw mod 4 == 1",     i_type(1, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x101),
-        ("lw mod 4 == 2",     i_type(2, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x102),
-        ("lw mod 4 == 3",     i_type(3, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x103),
-        ("sh odd addr",       s_type(1, rs2=2, rs1=1, funct3=0x1),             0x101),
-        ("sw mod 4 == 2",     s_type(2, rs2=2, rs1=1, funct3=0x2),             0x102),
+        ("lh odd addr",   i_type(1, rs1=1, funct3=0x1, rd=2, opcode=0x03), 0x101),
+        ("lhu odd addr",  i_type(3, rs1=1, funct3=0x5, rd=2, opcode=0x03), 0x103),
+        ("lw mod 4 == 1", i_type(1, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x101),
+        ("lw mod 4 == 2", i_type(2, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x102),
+        ("lw mod 4 == 3", i_type(3, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x103),
+        ("sh odd addr",   s_type(1, rs2=2, rs1=1, funct3=0x1),             0x101),
+        ("sw mod 4 == 2", s_type(2, rs2=2, rs1=1, funct3=0x2),             0x102),
     ],
     ids=lambda x: x if isinstance(x, str) else None,
 )
