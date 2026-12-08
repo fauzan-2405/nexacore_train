@@ -62,3 +62,9 @@ Bugs made by the author, by the reviewer (Claude), or in the original code all c
 - **Root cause:** The carry out was kept. A 32-bit register holds only the low 32 bits, so the correct result is `0x0000001E`.
 - **How found:** Review of the Session 1 prediction table.
 - **Prevention:** Mask every result with `& 0xFFFFFFFF` in the ISS, and in Verilog keep result wires 32 bits wide so the carry is dropped. Add overflow and wrap-around cases to every ALU test table.
+
+## Week 3
+### 8. Memory misdiagnosed
+- **Prediction**: the memory word at 0xFFFFFFEC was predicted as 52 and is 53.
+- **Root cause**: a guess, and it contradicted your own x5 = 53.
+- **Prevention**: derive each predicted value from one stated rule, here 71 × 32 + rem = 2325.
