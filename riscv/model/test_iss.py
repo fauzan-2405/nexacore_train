@@ -4,6 +4,9 @@ from riscv_decode import imm_s, imm_b, imm_j
 from riscv_encode import r_type, i_type, s_type, b_type, u_type, j_type
 from alu_ref import alu_ref
 from iss import ISS, RetireEntry
+from pathlib import Path
+import random
+import pytest
 
 
 # ------------------------------------------------------------------
@@ -578,3 +581,60 @@ def test_max_steps_stops_infinite_loop():
     cpu = ISS(program)
     with pytest.raises(RuntimeError, match="max_steps=10"):
         cpu.run(max_steps=10)
+
+# ------------------------------------------------------------------
+# 6. Test Vector Top Test
+# ------------------------------------------------------------------
+def _load_hex_mem(path: Path) -> list[int]:
+    """Parse whitespace-separated 32-bit hex words from a Verilog .mem file."""
+    words: list[int] = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.split("//")[0].split("#")[0].strip()
+        if not line:
+            continue
+        for token in line.split():
+            if token.startswith("@"):
+                continue
+            words.append(int(token, 16) & 0xFFFFFFFF)
+    return words
+
+
+def test_vector_top_on_iss():
+    mem_path = Path(__file__).resolve().parent.parent / "tb" / "test_vector_top.mem"
+    words = _load_hex_mem(mem_path)
+    assert len(words) == 56
+
+    cpu = ISS(words)
+    log: list[RetireEntry] = []
+    max_steps = 1000
+
+    for _ in range(max_steps):
+        entry = cpu.step()
+        log.append(entry)
+        if entry.next_pc == 0:
+            break
+    else:
+        pytest.fail(f"Program did not return to next_pc == 0 within {max_steps} steps (last PC=0x{cpu.pc:08X})")
+
+    # 1. Instruction count & final register state
+    assert len(log) == 400
+    assert cpu.regs[10] == 1     # a0: (71 * 32 + 53 == 2325) -> 1
+    assert cpu.regs[5]  == 53    # t0 (x5): rem
+    assert cpu.regs[6]  == 2325  # t1 (x6): multiply(b, div) + rem
+    assert cpu.regs[7]  == 0     # t2 (x7): 2325 - 2325
+    assert cpu.regs[2]  == 0     # sp (x2): restored by `addi sp, sp, 32`
+    assert cpu.regs[8]  == 0     # s0 (x8): callee-saved, restored
+    assert cpu.regs[9]  == 0     # s1 (x9): callee-saved, restored
+    assert cpu.regs[18] == 0     # s2 (x18): callee-saved, restored
+
+    # 2. Stack memory check at 0xFFFFFFEC (12(sp) when sp == 0xFFFFFFE0)
+    rem_word = sum(cpu.dmem.get(0xFFFFFFEC + i, 0) << (8 * i) for i in range(4))
+    assert rem_word == 53
+    assert cpu._read_mem(0xFFFFFFEC, 4) == 53
+
+    # 3. Final retired instruction: `jalr zero, ra, 0` at word 33 (PC = 0x84)
+    last = log[-1]
+    assert last.pc == 0x84
+    assert last.instr == words[33]
+    assert (last.instr & 0x7F) == 0x67  # JALR opcode
+    assert last == RetireEntry(0x84, words[33], 0, 0, 0x00, 0, 0, 0)
