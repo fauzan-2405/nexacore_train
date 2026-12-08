@@ -1,9 +1,9 @@
 import random
 import pytest
-from riscv_decode import imm_b, imm_j
-from riscv_encode import r_type, i_type, b_type, u_type, j_type
+from riscv_decode import imm_s, imm_b, imm_j
+from riscv_encode import r_type, i_type, s_type, b_type, u_type, j_type
 from alu_ref import alu_ref
-from iss import ISS
+from iss import ISS, RetireEntry
 
 
 # ------------------------------------------------------------------
@@ -12,10 +12,18 @@ from iss import ISS
 def test_encoding_helpers():
     assert r_type(0, 5, 6, 0, 6) == 0x00530333       # add x6, x6, x5
     assert i_type(-1, 0, 0, 5) == 0xFFF00293         # addi x5, x0, -1
+    assert s_type(12, 5, 2, 2) == 0x00512623         # sw x5, 12(x2)
     assert b_type(-16, 7, 5, 4) == 0xFE72C8E3        # blt x5, x7, -16
     assert b_type(8, 7, 5, 4) == 0x0072C463          # blt x5, x7, +8
     assert j_type(-12, 0) == 0xFF5FF06F              # jal x0, -12
     assert u_type(0x80000, 1, 0x37) == 0x800000B7    # lui x1, 0x80000
+
+
+def test_s_type_round_trip():
+    # Every valid 12-bit signed offset in [-2048, 2047]
+    for off in range(-2048, 2048):
+        word = s_type(off, rs2=5, rs1=2, funct3=2)
+        assert imm_s(word) == off
 
 
 def test_b_type_round_trip():
@@ -40,7 +48,7 @@ def test_j_type_round_trip():
 
 
 # ------------------------------------------------------------------
-# 2. R-type & I-type ALU Table
+# 2. R-type & I-type ALU Table + alu_ref Cross-Check
 # ------------------------------------------------------------------
 # (name, instruction word, x1 value, x2 value, expected x3)
 ALU_CASES = [
@@ -123,6 +131,51 @@ def test_addi_bit30_writes_x1():
     assert cpu.regs[1] == 1024
 
 
+R_TYPE_ALU_OPS = [
+    ("ADD",  0x00, 0x0),
+    ("SUB",  0x20, 0x0),
+    ("SLL",  0x00, 0x1),
+    ("SLT",  0x00, 0x2),
+    ("SLTU", 0x00, 0x3),
+    ("XOR",  0x00, 0x4),
+    ("SRL",  0x00, 0x5),
+    ("SRA",  0x20, 0x5),
+    ("OR",   0x00, 0x6),
+    ("AND",  0x00, 0x7),
+]
+
+
+@pytest.mark.parametrize(
+    "name, funct7, funct3",
+    R_TYPE_ALU_OPS,
+    ids=[op[0] for op in R_TYPE_ALU_OPS],
+)
+def test_iss_matches_alu_ref(name, funct7, funct3):
+    rng = random.Random(2026)
+    alu_op = ((funct7 >> 5) << 3) | funct3
+    word = r_type(funct7, rs2=2, rs1=1, funct3=funct3, rd=3)
+
+    pairs = [
+        (0x00000000, 0x00000000),
+        (0x80000000, 0x00000001),
+        (0xFFFFFFFF, 0x0000001F),
+        (0x80000000, 0x7FFFFFFF),
+        (0x7FFFFFFF, 0x80000000),
+    ] + [(rng.getrandbits(32), rng.getrandbits(32)) for _ in range(50)]
+
+    for a, b in pairs:
+        cpu = ISS([word])
+        cpu.regs[1] = a
+        cpu.regs[2] = b
+        cpu.step()
+
+        expected = alu_ref(alu_op, a, b)
+        assert cpu.regs[3] == expected, (
+            f"{name} mismatch for a=0x{a:08X}, b=0x{b:08X}: "
+            f"ISS=0x{cpu.regs[3]:08X}, alu_ref=0x{expected:08X}"
+        )
+
+
 # ------------------------------------------------------------------
 # 3. LUI, AUIPC, JAL, JALR & All 6 Branches
 # ------------------------------------------------------------------
@@ -138,11 +191,10 @@ def test_lui(imm20, expected):
     cpu = ISS([word])
     ret = cpu.step()
     assert cpu.regs[1] == expected
-    assert ret == (0x00, word, 1, expected, 0x04)
+    assert ret == RetireEntry(0x00, word, 1, expected, 0x04)
 
 
 def test_auipc_nonzero_pc_negative_imm():
-    # Place AUIPC at PC = 0x2000 (word index 0x800) with negative imm20 = 0xFFFFF (-0x1000)
     word = u_type(0xFFFFF, rd=2, opcode=0x17)
     imem = [0] * 0x801
     imem[0x800] = word
@@ -152,7 +204,7 @@ def test_auipc_nonzero_pc_negative_imm():
     ret = cpu.step()
     assert cpu.regs[2] == 0x1000  # 0x2000 + (-0x1000) = 0x1000
     assert cpu.pc == 0x2004
-    assert ret == (0x2000, word, 2, 0x1000, 0x2004)
+    assert ret == RetireEntry(0x2000, word, 2, 0x1000, 0x2004)
 
 
 def test_jal_forward_backward_and_x0():
@@ -162,7 +214,7 @@ def test_jal_forward_backward_and_x0():
     ret_fwd = cpu.step()
     assert cpu.regs[1] == 0x04
     assert cpu.pc == 0x0C
-    assert ret_fwd == (0x00, fwd_word, 1, 0x04, 0x0C)
+    assert ret_fwd == RetireEntry(0x00, fwd_word, 1, 0x04, 0x0C)
 
     # Backward JAL from PC=0x10 (-8 -> 0x08) writing link (0x14) to x1
     bwd_word = j_type(-8, rd=1)
@@ -172,19 +224,18 @@ def test_jal_forward_backward_and_x0():
     ret_bwd = cpu_bwd.step()
     assert cpu_bwd.regs[1] == 0x14
     assert cpu_bwd.pc == 0x08
-    assert ret_bwd == (0x10, bwd_word, 1, 0x14, 0x08)
+    assert ret_bwd == RetireEntry(0x10, bwd_word, 1, 0x14, 0x08)
 
     # JAL with rd = x0: must keep x0 == 0 and retire (rd=0, rd_value=0)
     x0_word = j_type(8, rd=0)
     cpu_x0 = ISS([x0_word, 0, 0])
     ret_x0 = cpu_x0.step()
     assert cpu_x0.regs[0] == 0
-    assert ret_x0 == (0x00, x0_word, 0, 0, 0x08)
+    assert ret_x0 == RetireEntry(0x00, x0_word, 0, 0, 0x08)
 
 
 def test_jalr():
-    # Case 1: `jalr x1, x1, 0` at PC=0x08 when x1=0x20 -> must jump to old x1 (0x20)
-    # and write link address (0x0C) into x1
+    # Case 1: `jalr x1, x1, 0` at PC=0x08 when x1=0x20
     word_same = i_type(0, rs1=1, funct3=0x0, rd=1, opcode=0x67)
     imem = [0] * 16
     imem[2] = word_same  # PC = 0x08
@@ -194,7 +245,7 @@ def test_jalr():
     ret = cpu.step()
     assert cpu.pc == 0x20
     assert cpu.regs[1] == 0x0C
-    assert ret == (0x08, word_same, 1, 0x0C, 0x20)
+    assert ret == RetireEntry(0x08, word_same, 1, 0x0C, 0x20)
 
     # Case 2: Odd target -> x1 = 0x11, imm = 0 gives next_pc = 0x10 (LSB cleared)
     word_odd = i_type(0, rs1=1, funct3=0x0, rd=2, opcode=0x67)
@@ -204,7 +255,7 @@ def test_jalr():
     ret_odd = cpu_odd.step()
     assert cpu_odd.pc == 0x10
     assert cpu_odd.regs[2] == 0x04
-    assert ret_odd == (0x00, word_odd, 2, 0x04, 0x10)
+    assert ret_odd == RetireEntry(0x00, word_odd, 2, 0x04, 0x10)
 
     # Case 3: Non-zero immediate -> `jalr x1, x2, 8` when x2 = 0x10 -> next_pc = 0x18
     word_offset = i_type(8, rs1=2, funct3=0x0, rd=1, opcode=0x67)
@@ -215,7 +266,7 @@ def test_jalr():
     assert cpu_off.pc == 0x18
     assert cpu_off.regs[1] == 0x04
     assert cpu_off.regs[2] == 0x10
-    assert ret_off == (0x00, word_offset, 1, 0x04, 0x18)
+    assert ret_off == RetireEntry(0x00, word_offset, 1, 0x04, 0x18)
 
     # Case 4: `ret` idiom -> `jalr x0, x1, 0` when x1 = 0x24 -> keeps x0 == 0, logs rd=0, val=0
     word_ret = i_type(0, rs1=1, funct3=0x0, rd=0, opcode=0x67)
@@ -226,18 +277,15 @@ def test_jalr():
     assert cpu_ret.pc == 0x24
     assert cpu_ret.regs[0] == 0
     assert cpu_ret.regs[1] == 0x24
-    assert ret_idiom == (0x00, word_ret, 0, 0, 0x24)
+    assert ret_idiom == RetireEntry(0x00, word_ret, 0, 0, 0x24)
 
 
-# (name, funct3, rs1_val, rs2_val, expected_taken)
-# Executed at PC = 0x10 with offset = +12 -> taken: 0x1C, not taken: 0x14
 BRANCH_CASES = [
     ("beq taken",                        0x0, 0x12345678, 0x12345678, True),
     ("beq not taken",                    0x0, 0x12345678, 0x12345679, False),
     ("bne taken",                        0x1, 0x12345678, 0x12345679, True),
     ("bne not taken",                    0x1, 0x12345678, 0x12345678, False),
 
-    # Signed vs. unsigned disagreement pair: rs1 = 0xFFFFFFFF (-1 signed), rs2 = 1
     ("blt taken (-1 < 1 signed)",        0x4, 0xFFFFFFFF, 0x00000001, True),
     ("blt not taken (1 < -1 signed)",    0x4, 0x00000001, 0xFFFFFFFF, False),
     ("bge not taken (-1 >= 1 signed)",   0x5, 0xFFFFFFFF, 0x00000001, False),
@@ -265,11 +313,117 @@ def test_branches(name, funct3, a, b, taken):
     ret = cpu.step()
     expected_pc = 0x1C if taken else 0x14
     assert cpu.pc == expected_pc
-    assert ret == (0x10, word, 0, 0, expected_pc)
+    assert ret == RetireEntry(0x10, word, 0, 0, expected_pc)
 
 
 # ------------------------------------------------------------------
-# 4. Unimplemented Guards & End-to-End Program Tests
+# 4. Data Memory: Loads, Stores, Endianness, Sign Extension & Alignment
+# ------------------------------------------------------------------
+def test_sw_and_subword_loads_little_endian():
+    # Store 0xDEADBEEF at address 0x100 (base x1=0x104, imm=-4), then read back via
+    # LW, LH, LHU, LB, LBU across little-endian byte lanes:
+    #   0x100: 0xEF (-17 signed)
+    #   0x101: 0xBE (-66 signed)
+    #   0x102: 0xAD (-83 signed)
+    #   0x103: 0xDE (-34 signed)
+    program = [
+        s_type(-4, rs2=2, rs1=1, funct3=0x2),               # 0x00: sw  x2, -4(x1) -> [0x100]=0xDEADBEEF
+        i_type(-4, rs1=1, funct3=0x2, rd=3,  opcode=0x03),  # 0x04: lw  x3, -4(x1) -> 0xDEADBEEF
+        i_type(-4, rs1=1, funct3=0x0, rd=4,  opcode=0x03),  # 0x08: lb  x4, -4(x1) -> 0xFFFFFFEF
+        i_type(-4, rs1=1, funct3=0x4, rd=5,  opcode=0x03),  # 0x0C: lbu x5, -4(x1) -> 0x000000EF
+        i_type(-3, rs1=1, funct3=0x0, rd=6,  opcode=0x03),  # 0x10: lb  x6, -3(x1) -> 0xFFFFFFBE
+        i_type(-3, rs1=1, funct3=0x4, rd=7,  opcode=0x03),  # 0x14: lbu x7, -3(x1) -> 0x000000BE
+        i_type(-4, rs1=1, funct3=0x1, rd=8,  opcode=0x03),  # 0x18: lh  x8, -4(x1) -> 0xFFFFBEEF
+        i_type(-4, rs1=1, funct3=0x5, rd=9,  opcode=0x03),  # 0x1C: lhu x9, -4(x1) -> 0x0000BEEF
+        i_type(-2, rs1=1, funct3=0x1, rd=11, opcode=0x03),  # 0x20: lh  x11,-2(x1) -> 0xFFFFDEAD
+        i_type(-2, rs1=1, funct3=0x5, rd=12, opcode=0x03),  # 0x24: lhu x12,-2(x1) -> 0x0000DEAD
+        0x00000073,                                         # 0x28: ecall
+    ]
+    cpu = ISS(program)
+    cpu.regs[1] = 0x104
+    cpu.regs[2] = 0xDEADBEEF
+    log = cpu.run()
+
+    # Verify little-endian byte storage in dmem
+    assert cpu.dmem[0x100] == 0xEF
+    assert cpu.dmem[0x101] == 0xBE
+    assert cpu.dmem[0x102] == 0xAD
+    assert cpu.dmem[0x103] == 0xDE
+
+    # Verify loaded register values
+    assert cpu.regs[3]  == 0xDEADBEEF
+    assert cpu.regs[4]  == 0xFFFFFFEF
+    assert cpu.regs[5]  == 0x000000EF
+    assert cpu.regs[6]  == 0xFFFFFFBE
+    assert cpu.regs[7]  == 0x000000BE
+    assert cpu.regs[8]  == 0xFFFFBEEF
+    assert cpu.regs[9]  == 0x0000BEEF
+    assert cpu.regs[11] == 0xFFFFDEAD
+    assert cpu.regs[12] == 0x0000DEAD
+
+    # Verify store vs. load RetireEntry fields (mem_we, mem_addr, mem_data)
+    assert log[0] == RetireEntry(0x00, program[0], 0, 0,          0x04, 1, 0x100, 0xDEADBEEF)
+    assert log[1] == RetireEntry(0x04, program[1], 3, 0xDEADBEEF, 0x08, 0, 0,     0)
+
+
+def test_sb_sh_partial_overwrites_and_positive_sign_ext():
+    # Start with 0xFFFFFFFF at 0x200, overwrite middle bytes using SH and SB,
+    # and check positive sign extension (MSB=0) on LB and LH, plus load to x0.
+    program = [
+        s_type(0, rs2=2, rs1=1, funct3=0x2),               # 0x00: sw x2, 0(x1) -> 0xFFFFFFFF
+        s_type(2, rs2=3, rs1=1, funct3=0x1),               # 0x04: sh x3, 2(x1) -> [0x202..203] = 0x1234
+        s_type(1, rs2=4, rs1=1, funct3=0x0),               # 0x08: sb x4, 1(x1) -> [0x201] = 0x7A
+        i_type(0, rs1=1, funct3=0x2, rd=5, opcode=0x03),   # 0x0C: lw x5, 0(x1) -> 0x12347AFF
+        i_type(1, rs1=1, funct3=0x0, rd=6, opcode=0x03),   # 0x10: lb x6, 1(x1) -> 0x0000007A (positive)
+        i_type(2, rs1=1, funct3=0x1, rd=7, opcode=0x03),   # 0x14: lh x7, 2(x1) -> 0x00001234 (positive)
+        i_type(8, rs1=1, funct3=0x2, rd=8, opcode=0x03),   # 0x18: lw x8, 8(x1) -> 0x00000000 (uninitialized)
+        i_type(0, rs1=1, funct3=0x2, rd=0, opcode=0x03),   # 0x1C: lw x0, 0(x1) -> x0 stays 0, logs rd=0,val=0
+        0x00000073,                                        # 0x20: ecall
+    ]
+    cpu = ISS(program)
+    cpu.regs[1] = 0x200
+    cpu.regs[2] = 0xFFFFFFFF
+    cpu.regs[3] = 0xABCD1234  # SH must mask to 0x1234
+    cpu.regs[4] = 0x9988777A  # SB must mask to 0x7A
+    log = cpu.run()
+
+    assert cpu.regs[5] == 0x12347AFF
+    assert cpu.regs[6] == 0x0000007A
+    assert cpu.regs[7] == 0x00001234
+    assert cpu.regs[8] == 0x00000000
+    assert cpu.regs[0] == 0
+
+    # SH and SB must log masked mem_data (0x1234 and 0x7A)
+    assert log[1] == RetireEntry(0x04, program[1], 0, 0, 0x08, 1, 0x202, 0x00001234)
+    assert log[2] == RetireEntry(0x08, program[2], 0, 0, 0x0C, 1, 0x201, 0x0000007A)
+    # Load targeting x0 must log rd=0, rd_value=0
+    assert log[7] == RetireEntry(0x1C, program[7], 0, 0, 0x20, 0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "name, word, addr",
+    [
+        ("lh odd addr",       i_type(1, rs1=1, funct3=0x1, rd=2, opcode=0x03), 0x101),
+        ("lhu odd addr",      i_type(3, rs1=1, funct3=0x5, rd=2, opcode=0x03), 0x103),
+        ("lw mod 4 == 1",     i_type(1, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x101),
+        ("lw mod 4 == 2",     i_type(2, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x102),
+        ("lw mod 4 == 3",     i_type(3, rs1=1, funct3=0x2, rd=2, opcode=0x03), 0x103),
+        ("sh odd addr",       s_type(1, rs2=2, rs1=1, funct3=0x1),             0x101),
+        ("sw mod 4 == 2",     s_type(2, rs2=2, rs1=1, funct3=0x2),             0x102),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_misaligned_memory_raises_value_error(name, word, addr):
+    cpu = ISS([word])
+    cpu.regs[1] = 0x100
+    cpu.regs[2] = 0xCAFEBABE
+    with pytest.raises(ValueError, match=f"0x{addr:08X}"):
+        cpu.step()
+    assert cpu.dmem == {}  # Misaligned store must not partially mutate memory
+
+
+# ------------------------------------------------------------------
+# 5. Unimplemented Guards & End-to-End Program Tests
 # ------------------------------------------------------------------
 UNIMPLEMENTED_CASES = [
     # R-type unsupported funct7 (M-extension MUL: funct7=0x01, funct3=0x0)
@@ -280,8 +434,12 @@ UNIMPLEMENTED_CASES = [
     i_type(0x400 | 1, 1, 0x1, 3),
     # I-type SRLI/SRAI with invalid funct7=0x01
     i_type(0x020 | 1, 1, 0x5, 3),
-    # Top-level unsupported opcode: lb x0, 0(x0) (opcode 0x03)
-    0x00000003,
+    # Top-level unsupported opcode: FENCE (opcode 0x0F)
+    0x0000000F,
+    # Unsupported LOAD funct3=3 (LD in RV64I, invalid in RV32I)
+    i_type(0, 1, 0x3, 2, opcode=0x03),
+    # Unsupported STORE funct3=3 (SD in RV64I, invalid in RV32I)
+    s_type(0, 2, 1, 0x3),
     # Unsupported branch funct3=2 (invalid branch encoding)
     b_type(8, 6, 5, 2),
     # Unsupported JALR funct3=1
@@ -303,16 +461,6 @@ def test_unimplemented_raises_with_hex_word(word):
 
 
 def test_test_loop_asm():
-    # Assembled directly from test_loop.asm:
-    # 0x00:       addi x5, x0, 1
-    # 0x04:       addi x6, x0, 0
-    # 0x08:       addi x7, x0, 11
-    # 0x0C loop:  bge  x5, x7, exit   (+16 -> 0x1C)
-    # 0x10:       add  x6, x6, x5
-    # 0x14:       addi x5, x5, 1
-    # 0x18:       jal  x0, loop       (-12 -> 0x0C)
-    # 0x1C exit:  addi a0, x0, 10     (a0 = x10)
-    # 0x20:       ecall
     program = [
         i_type(1, 0, 0x0, 5),         # 0x00: addi x5, x0, 1
         i_type(0, 0, 0x0, 6),         # 0x04: addi x6, x0, 0
@@ -329,21 +477,16 @@ def test_test_loop_asm():
 
     assert cpu.halted is True
     assert cpu.regs[0] == 0
-    assert cpu.regs[6] == 55   # 1 + 2 + ... + 10 = 55
-    assert cpu.regs[5] == 11   # loop exits when x5 == 11
-    assert cpu.regs[10] == 10  # a0 == 10
-
-    # 3 init + 10 * (bge + add + addi + jal) + 1 exit bge + addi a0 + ecall = 46 instructions
+    assert cpu.regs[6] == 55
+    assert cpu.regs[5] == 11
+    assert cpu.regs[10] == 10
     assert len(log) == 46
 
-    # First iteration: bge at 0x0C not taken -> 0x10; jal x0, -12 at 0x18 -> 0x0C (rd=0, val=0)
-    assert log[3]  == (0x0C, b_type(16, 7, 5, 0x5), 0, 0, 0x10)
-    assert log[6]  == (0x18, j_type(-12, 0),        0, 0, 0x0C)
-
-    # Exit iteration (x5 == 11): bge at 0x0C taken -> 0x1C, followed by addi a0 and ecall
-    assert log[43] == (0x0C, b_type(16, 7, 5, 0x5), 0,  0, 0x1C)
-    assert log[44] == (0x1C, i_type(10, 0, 0x0, 10), 10, 10, 0x20)
-    assert log[45] == (0x20, 0x00000073,             0,  0, 0x24)
+    assert log[3]  == RetireEntry(0x0C, b_type(16, 7, 5, 0x5),  0,  0, 0x10)
+    assert log[6]  == RetireEntry(0x18, j_type(-12, 0),         0,  0, 0x0C)
+    assert log[43] == RetireEntry(0x0C, b_type(16, 7, 5, 0x5),  0,  0, 0x1C)
+    assert log[44] == RetireEntry(0x1C, i_type(10, 0, 0x0, 10), 10, 10, 0x20)
+    assert log[45] == RetireEntry(0x20, 0x00000073,             0,  0, 0x24)
 
 
 def test_loop_sum_and_retire_log():
@@ -363,18 +506,18 @@ def test_loop_sum_and_retire_log():
     log = cpu.run()
 
     assert cpu.halted is True
-    assert cpu.regs[6] == 55   # 1 + 2 + ... + 10 = 55
-    assert cpu.regs[5] == 11   # counter stops at 11
-    assert cpu.regs[10] == 10  # a0 = 10 before ecall
+    assert cpu.regs[6] == 55
+    assert cpu.regs[5] == 11
+    assert cpu.regs[10] == 10
     assert len(log) == 45
 
     assert all(entry.pc != 0x10 for entry in log)
 
-    assert log[3]  == (0x0C, 0x0072C463,  0,  0, 0x14)
-    assert log[6]  == (0x1C, 0xFE72C8E3,  0,  0, 0x0C)
-    assert log[42] == (0x1C, 0xFE72C8E3,  0,  0, 0x20)
-    assert log[43] == (0x20, 0x00A00513, 10, 10, 0x24)
-    assert log[44] == (0x24, 0x00000073,  0,  0, 0x28)
+    assert log[3]  == RetireEntry(0x0C, 0x0072C463,  0,  0, 0x14)
+    assert log[6]  == RetireEntry(0x1C, 0xFE72C8E3,  0,  0, 0x0C)
+    assert log[42] == RetireEntry(0x1C, 0xFE72C8E3,  0,  0, 0x20)
+    assert log[43] == RetireEntry(0x20, 0x00A00513, 10, 10, 0x24)
+    assert log[44] == RetireEntry(0x24, 0x00000073,  0,  0, 0x28)
 
 
 def test_x0_write_convention_and_signed_blt():
@@ -390,7 +533,7 @@ def test_x0_write_convention_and_signed_blt():
     log = cpu.run()
 
     assert cpu.regs[0] == 0
-    assert log[0] == (0x00, 0x06300013, 0, 0, 0x04)
+    assert log[0] == RetireEntry(0x00, 0x06300013, 0, 0, 0x04)
     assert cpu.regs[5] == 0xFFFFFFFF
     assert cpu.regs[7] == 0
 
@@ -403,49 +546,3 @@ def test_max_steps_stops_infinite_loop():
     cpu = ISS(program)
     with pytest.raises(RuntimeError, match="max_steps=10"):
         cpu.run(max_steps=10)
-
-# Test if the alu_ref matches with the iss
-R_TYPE_ALU_OPS = [
-    ("ADD",  0x00, 0x0),
-    ("SUB",  0x20, 0x0),
-    ("SLL",  0x00, 0x1),
-    ("SLT",  0x00, 0x2),
-    ("SLTU", 0x00, 0x3),
-    ("XOR",  0x00, 0x4),
-    ("SRL",  0x00, 0x5),
-    ("SRA",  0x20, 0x5),
-    ("OR",   0x00, 0x6),
-    ("AND",  0x00, 0x7),
-]
-
-
-@pytest.mark.parametrize(
-    "name, funct7, funct3",
-    R_TYPE_ALU_OPS,
-    ids=[op[0] for op in R_TYPE_ALU_OPS],
-)
-def test_iss_matches_alu_ref(name, funct7, funct3):
-    rng = random.Random(2026)
-    alu_op = ((funct7 >> 5) << 3) | funct3
-    word = r_type(funct7, rs2=2, rs1=1, funct3=funct3, rd=3)
-
-    # Include edge-case pairs alongside 50 random 32-bit pairs
-    pairs = [
-        (0x00000000, 0x00000000),
-        (0x80000000, 0x00000001),
-        (0xFFFFFFFF, 0x0000001F),
-        (0x80000000, 0x7FFFFFFF),
-        (0x7FFFFFFF, 0x80000000),
-    ] + [(rng.getrandbits(32), rng.getrandbits(32)) for _ in range(50)]
-
-    for a, b in pairs:
-        cpu = ISS([word])
-        cpu.regs[1] = a
-        cpu.regs[2] = b
-        cpu.step()
-
-        expected = alu_ref(alu_op, a, b)
-        assert cpu.regs[3] == expected, (
-            f"{name} mismatch for a=0x{a:08X}, b=0x{b:08X}: "
-            f"ISS=0x{cpu.regs[3]:08X}, alu_ref=0x{expected:08X}"
-        )
