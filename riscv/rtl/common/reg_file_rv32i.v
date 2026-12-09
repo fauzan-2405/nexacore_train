@@ -27,12 +27,15 @@ module reg_file_rv32i (
     reg [31:0] regs [0:31];
 
     // Initialize registers to 0 for clean simulation startup (matches ISS.__init__)
+    // SIMULATION ONLY
+    `ifndef SYNTHESIS
     integer idx;
     initial begin
         for (idx = 0; idx < 32; idx = idx + 1) begin
             regs[idx] = 32'b0;
         end
     end
+    `endif
 
     // Synchronous write port (writes to x0 are discarded)
     always @(posedge clk) begin
