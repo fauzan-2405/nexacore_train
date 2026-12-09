@@ -68,3 +68,8 @@ Bugs made by the author, by the reviewer (Claude), or in the original code all c
 - **Prediction**: the memory word at 0xFFFFFFEC was predicted as 52 and is 53.
 - **Root cause**: a guess, and it contradicted your own x5 = 53.
 - **Prevention**: derive each predicted value from one stated rule, here 71 × 32 + rem = 2325.
+
+### 9. Test: error labels truncated to their last 32 characters.
+- **Root cause**: a [255:0] task argument holds only 32 characters.
+- Found by reading the failure output.
+- **Prevention**: size string arguments for the longest label, and check that a failure message reads correctly before trusting a testbench.
