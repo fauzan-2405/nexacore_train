@@ -19,7 +19,8 @@ module pc_rv32i #(
     always @(posedge clk) begin
         if (!rst_n) begin
             pc <= RESET_PC;
-        end else if (en) begin
+        end else if (en) begin    // Real
+        //end else begin  // Deliberate bug
             pc <= pc_next;
         end
     end
