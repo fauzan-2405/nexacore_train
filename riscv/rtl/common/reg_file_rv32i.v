@@ -39,13 +39,17 @@ module reg_file_rv32i (
 
     // Synchronous write port (writes to x0 are discarded)
     always @(posedge clk) begin
-        if (we && (rd_addr != 5'd0)) begin
+        if (we && (rd_addr != 5'd0)) begin    // Real
+        //if (we) begin      // Deliberate bug
             regs[rd_addr] <= rd_data;
         end
     end
 
     // Dual combinational read ports with hardwired x0 == 0
-    assign rs1_data = (rs1_addr == 5'd0) ? 32'b0 : regs[rs1_addr];
-    assign rs2_data = (rs2_addr == 5'd0) ? 32'b0 : regs[rs2_addr];
+    assign rs1_data = (rs1_addr == 5'd0) ? 32'b0 : regs[rs1_addr];    // Real
+    //assign rs1_data = regs[rs1_addr];      // Deliberate bug
+
+    assign rs2_data = (rs2_addr == 5'd0) ? 32'b0 : regs[rs2_addr];      // Real
+    //assign rs2_data = regs[rs2_addr];      // Deliberate bug
 
 endmodule
