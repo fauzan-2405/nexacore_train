@@ -1,12 +1,11 @@
+from pathlib import Path
 import random
 import pytest
 from riscv_decode import imm_s, imm_b, imm_j
 from riscv_encode import r_type, i_type, s_type, b_type, u_type, j_type
 from alu_ref import alu_ref
+from gen_dmem_vectors import DmemRef, MEM_BYTES
 from iss import ISS, RetireEntry
-from pathlib import Path
-import random
-import pytest
 
 
 # ------------------------------------------------------------------
@@ -456,7 +455,78 @@ def test_misaligned_memory_raises_value_error(name, word, addr):
         cpu.step()
     assert cpu.dmem == {}  # Misaligned store must not partially mutate memory
 
+def test_iss_matches_dmem_ref():
+    """Stateful cross-check of ISS vs. DmemRef across random aligned stores and loads."""
+    rng = random.Random(2026)
+    ref = DmemRef(mem_bytes=MEM_BYTES)
+    cpu = ISS([0])  # Single-slot imem overwritten per step
 
+    # Small hotspot pool (64 bytes) guarantees frequent byte/halfword/word overlaps,
+    # while full-range addresses exercise the rest of the 4 KB RAM.
+    hot_base = rng.randrange(0, MEM_BYTES - 64, 4)
+
+    for step_idx in range(300):
+        use_hot = rng.random() < 0.70
+
+        if rng.random() < 0.45:
+            # Aligned STORE: SB (0x0), SH (0x1), SW (0x2)
+            fn = rng.choice((0x0, 0x1, 0x2))
+            align = 1 if fn == 0x0 else (2 if fn == 0x1 else 4)
+            addr = (
+                rng.randrange(hot_base, hot_base + 64, align)
+                if use_hot
+                else rng.randrange(0, MEM_BYTES, align)
+            )
+            off = rng.randrange(-2048, 2048)
+            base = (addr - off) & 0xFFFFFFFF
+            wdata = rng.getrandbits(32)
+            mask = 0xFF if fn == 0x0 else (0xFFFF if fn == 0x1 else 0xFFFFFFFF)
+
+            word = s_type(off, rs2=2, rs1=1, funct3=fn)
+            cpu.imem[0] = word
+            cpu.pc = 0
+            cpu.regs[1] = base
+            cpu.regs[2] = wdata
+
+            ret = cpu.step()
+            ref.store(fn, addr, wdata)
+
+            assert ret == RetireEntry(0x00, word, 0, 0, 0x04, 1, addr, wdata & mask), (
+                f"Step {step_idx}: store RetireEntry mismatch at addr=0x{addr:08X} (funct3={fn})"
+            )
+        else:
+            # Aligned LOAD: LB (0x0), LH (0x1), LW (0x2), LBU (0x4), LHU (0x5)
+            fn = rng.choice((0x0, 0x1, 0x2, 0x4, 0x5))
+            align = 1 if fn in (0x0, 0x4) else (2 if fn in (0x1, 0x5) else 4)
+            addr = (
+                rng.randrange(hot_base, hot_base + 64, align)
+                if use_hot
+                else rng.randrange(0, MEM_BYTES, align)
+            )
+            off = rng.randrange(-2048, 2048)
+            base = (addr - off) & 0xFFFFFFFF
+
+            word = i_type(off, rs1=1, funct3=fn, rd=3, opcode=0x03)
+            cpu.imem[0] = word
+            cpu.pc = 0
+            cpu.regs[1] = base
+            cpu.regs[3] = 0xDEADBEEF  # Poison rd before load
+
+            ret = cpu.step()
+            expected = ref.load(fn, addr)
+
+            assert cpu.regs[3] == expected, (
+                f"Step {step_idx}: load mismatch for funct3=0x{fn:X} at addr=0x{addr:08X}: "
+                f"ISS=0x{cpu.regs[3]:08X}, DmemRef=0x{expected:08X}"
+            )
+            assert ret == RetireEntry(0x00, word, 3, expected, 0x04, 0, 0, 0)
+
+    # Final byte-for-byte RAM state check across the entire 4 KB range
+    for byte_addr in range(MEM_BYTES):
+        assert cpu.dmem.get(byte_addr, 0) == ref.dmem.get(byte_addr, 0), (
+            f"Final dmem byte mismatch at 0x{byte_addr:04X}"
+        )
+        
 # ------------------------------------------------------------------
 # 5. Unimplemented Guards & End-to-End Program Tests
 # ------------------------------------------------------------------
