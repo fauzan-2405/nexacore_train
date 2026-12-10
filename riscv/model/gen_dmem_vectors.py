@@ -31,25 +31,29 @@ class DmemRef:
         fn = funct3 & 0x7
         if fn == 0x0:  # SB
             self.dmem[addr] = rs2 & 0xFF
-        elif fn == 0x1 and not (addr & 0x1):  # Aligned SH
+        elif fn == 0x1 and not (addr & 0x1):  # Aligned SH (addr[1:0] in {00, 10})
             self.dmem[addr] = rs2 & 0xFF
             self.dmem[addr + 1] = (rs2 >> 8) & 0xFF
-        elif fn == 0x2 and not (addr & 0x3):  # Aligned SW
+        elif fn == 0x2 and not (addr & 0x3):  # Aligned SW (addr[1:0] == 00)
             for i in range(4):
                 self.dmem[addr + i] = (rs2 >> (8 * i)) & 0xFF
 
     def load(self, funct3: int, addr: int) -> int:
         addr &= MASK32
+        off = addr & 0x3
+        fn = funct3 & 0x7
+        size = fn & 0x3
+        is_unsigned = (fn >> 2) & 0x1
+
+        # Misaligned halfword (offsets 1, 3) or misaligned word (offsets 1, 2, 3) -> 0
+        if (size == 0x1 and (off & 0x1)) or (size == 0x2 and off != 0):
+            return 0
+
         word_base = addr & ~0x3
         if word_base >= self.mem_bytes:
             word = 0
         else:
             word = sum((self.dmem.get(word_base + i, 0) & 0xFF) << (8 * i) for i in range(4))
-
-        off = addr & 0x3
-        fn = funct3 & 0x7
-        size = fn & 0x3
-        is_unsigned = (fn >> 2) & 0x1
 
         if size == 0x0:
             b = (word >> (8 * off)) & 0xFF
@@ -102,15 +106,20 @@ def write_vectors(output_path: Path, seed: int = 20261210) -> int:
     emit_store(0x1, 0x0100, 0xCAFEBEEF)
     emit_load(0x2, 0x0100)
 
-    # 4. Misaligned SH/SW & invalid funct3 stores leave memory untouched (12 vectors)
+    # 4. Misaligned SH/SW stores, invalid funct3 stores, AND misaligned LH/LHU/LW loads (19 vectors)
     emit_store(0x2, 0x0200, 0xCAFEBABE)
     for bad_off in (1, 3):
-        emit_store(0x1, 0x0200 + bad_off, 0x00000000)
+        emit_store(0x1, 0x0200 + bad_off, 0x00000000)  # Misaligned SH store (2)
     for bad_off in (1, 2, 3):
-        emit_store(0x2, 0x0200 + bad_off, 0x00000000)
+        emit_store(0x2, 0x0200 + bad_off, 0x00000000)  # Misaligned SW store (3)
     for bad_fn in (3, 4, 5, 6, 7):
-        emit_store(bad_fn, 0x0200, 0x00000000)
-    emit_load(0x2, 0x0200)
+        emit_store(bad_fn, 0x0200, 0x00000000)         # Invalid funct3 store (5)
+    emit_load(0x2, 0x0200)                             # Aligned LW -> still 0xCAFEBABE (1)
+    for bad_off in (1, 3):
+        emit_load(0x1, 0x0200 + bad_off)               # Misaligned LH -> 0 (2)
+        emit_load(0x5, 0x0200 + bad_off)               # Misaligned LHU -> 0 (2)
+    for bad_off in (1, 2, 3):
+        emit_load(0x2, 0x0200 + bad_off)               # Misaligned LW -> 0 (3)
 
     # 5. Out-of-range anti-aliasing & zero-read checks (9 vectors)
     emit_store(0x2, 0x0000, 0x11223344)
@@ -123,7 +132,7 @@ def write_vectors(output_path: Path, seed: int = 20261210) -> int:
     emit_load(0x0, 0xFFFFFFEC)
     emit_load(0x1, 0xFFFFFFEE)
 
-    # 6. Randomized in-range aligned loads & stores (200 vectors -> 250 total)
+    # 6. Randomized in-range aligned loads & stores (200 vectors -> 257 total)
     rng = random.Random(seed)
     for _ in range(200):
         if rng.random() < 0.45:
