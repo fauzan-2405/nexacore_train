@@ -3,7 +3,7 @@
 module tb_dmem;
 
     localparam integer ADDR_BITS   = 10;
-    localparam integer NUM_VECTORS = 250;
+    localparam integer NUM_VECTORS = 257;
     localparam integer MEM_WORDS   = NUM_VECTORS * 5;
 
     reg         clk;
