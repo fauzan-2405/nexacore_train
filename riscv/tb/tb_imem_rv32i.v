@@ -24,7 +24,7 @@ module tb_imem_rv32i;
     task check_word(
         input [31:0]  got,
         input [31:0]  exp,
-        input [255:0] label
+        input [8*64-1:0] label
     );
         begin
             if (got !== exp) begin
