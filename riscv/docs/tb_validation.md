@@ -1,13 +1,12 @@
 # Testbench Validation & Fault-Injection Report (`docs/tb_validation.md`)
 
-This document records fault-injection (mutation testing) experiments conducted against `tb_reg_file.v` and `reg_file_rv32i.v`. By selectively disabling individual architectural guards in the RTL, we verify that our self-checking testbench actively catches hardware bugs—and understand how redundant ("belt-and-suspenders") protections interact in simulation versus synthesis.
+This document records fault-injection (mutation testing) experiments conducted against our RV32I RTL modules and their self-checking testbenches. By selectively introducing hardware bugs or disabling architectural guards, we verify that our testbenches actively catch design defects and document how redundant ("belt-and-suspenders") protections behave in simulation versus synthesis.
 
 ---
 
-## 1. Baseline `reg_file_rv32i.v` Protections
+## 1. `reg_file_rv32i.v` & `tb_reg_file.v`
 
-The baseline register file employs three distinct mechanisms to enforce RISC-V architectural invariants and clean simulation startup:
-
+### Baseline Protections
 1. **Write-Port `x0` Guard:**
    ```verilog
    if (we && (rd_addr != 5'd0)) begin
@@ -20,49 +19,64 @@ The baseline register file employs three distinct mechanisms to enforce RISC-V a
    assign rs2_data = (rs2_addr == 5'd0) ? 32'b0 : regs[rs2_addr];
    ```
 3. **Simulation Zero-Initialization (`ifndef SYNTHESIS`):**
-   ```verilog
-   `ifndef SYNTHESIS
-       integer idx;
-       initial begin
-           for (idx = 0; idx < 32; idx = idx + 1) begin
-               regs[idx] = 32'b0;
-           end
-       end
-   `endif
-   ```
+   Zeros `regs[0:31]` at `t = 0` so bare-metal programs (such as `test_vector_top.mem`) start from deterministic `0` values matching `ISS.__init__`, without adding a hardware reset pin that would block FPGA LUT-RAM inference.
 
----
+### Fault-Injection Summary
 
-## 2. Experiment Matrix & Observed Results
-
-### Summary Table
-
-| Run | RTL Modification Applied | Observed Simulation Output | Root-Cause Analysis |
+| Run | Mutation Applied | Result | Explanation |
 | :--- | :--- | :--- | :--- |
-| **Run 1** | Removed `(rd_addr != 5'd0)` write guard:<br>`if (we) regs[rd_addr] <= rd_data;` | **0 errors** (Pass) | `regs[0]` was physically overwritten with `32'hDEADBEEF`, **but** the read-port muxes `(rsX_addr == 5'd0) ? 32'b0 : ...` masked `regs[0]` and still returned `0`. |
-| **Run 2** | Removed read-port zero muxes:<br>`assign rs1_data = regs[rs1_addr];`<br>`assign rs2_data = regs[rs2_addr];` | **0 errors** (Pass) | The `initial` block pre-filled `regs[0] = 32'b0` at `t=0`, and the write guard `(rd_addr != 5'd0)` prevented `regs[0]` from ever changing away from `0`. |
-| **Run 3a** *(Reported)* / **Run 1 + Run 2 combined** | Both `x0` guards removed simultaneously (`if (we)` + direct `regs[rsX_addr]` reads), with `initial` intact | **2 errors:**<br>• `x0 post-clock write attempt rs1: got=deadbeef exp=00000000`<br>• `x0 post-clock write attempt rs2: got=deadbeef exp=00000000` | `t=0` and pre-clock checks passed because `initial` set `regs[0] = 0`, so the bug only became visible after `posedge clk` wrote `32'hDEADBEEF` into `regs[0]`. |
-| **Run 3b** *(Reported)* / **Only `ifndef SYNTHESIS` commented out** | Commented out `ifndef SYNTHESIS ... endif` (`regs[0:31]` left uninitialized as `32'hxxxxxxxx`), while keeping `x0` guards intact | **2 errors:**<br>• `x1 old value before posedge: got=xxxxxxxx exp=00000000`<br>• `x2 old value before posedge: got=xxxxxxxx exp=00000000` | Read-port muxes kept `x0 == 0` even without `initial`, so all `x0` tests passed! However, `x1` and `x2` started at `X` (`32'hxxxxxxxx`) instead of `0` prior to their first `posedge clk` write. |
-| **All 3 Removed** *(Full Triple Fault)* | Removed write guard + removed read muxes + commented out `ifndef SYNTHESIS` | **7 errors total:**<br>• `t=0 x0` (`rs1`/`rs2` = `xxxxxxxx`)<br>• `x0 pre-clock` (`xxxxxxxx`)<br>• `x0 post-clock` (`rs1`/`rs2` = `deadbeef`)<br>• `x1`/`x2` old value before posedge (`xxxxxxxx`) | With all three mechanisms disabled, `x0` starts as `X` at `t=0`, accepts `DEADBEEF` at the clock edge, and `x1`/`x2` also start at `X`. |
-
-> **Note on Run 3a vs. Run 3b Log Labels:**
-> Look closely at the two error sets you recorded for **3a** and **3b**:
-> * Getting **only** `x1` and `x2` `got=xxxxxxxx` (with zero `x0` errors!) happens when **only `ifndef SYNTHESIS` is commented out** while at least the read-port `x0` mux remains active.
-> * Getting **only** `x0 post-clock got=deadbeef` (with zero `xxxxxxxx` errors!) happens when **Run 1 + Run 2 are combined** while `ifndef SYNTHESIS` is still active (`regs` initialized to `0`).
-> * If all three changes are active at the exact same time, both sets of errors trigger together (plus `t=0 x0: got=xxxxxxxx`, totaling 7 errors).
+| **Run 1** | Remove write-port `rd_addr != 5'd0` guard (`if (we) regs[rd_addr] <= rd_data;`) | **0 failures** | `0xDEADBEEF` is written into `regs[0]`, **but** the read-port muxes still intercept `rs1_addr == 0` and `rs2_addr == 0` and return `32'b0`. |
+| **Run 2** | Remove read-port `x0` muxes (`assign rs1_data = regs[rs1_addr];` and `rs2_data`) | **0 failures** | `initial` sets `regs[0] = 0` at `t = 0`, and the write-port guard prevents `regs[0]` from ever being overwritten. |
+| **Run 3 (Write + Read `x0` guards removed)** | Both `x0` write guard and `x0` read muxes removed (`initial` active) | **2+ failures (`got=deadbeef exp=00000000`)** | With both layers of `x0` protection removed, writing to `x0` mutates `regs[0]` and leaks directly onto `rs1_data` and `rs2_data`. |
+| **Run 4 (`ifndef SYNTHESIS` commented out)** | Zero-init loop disabled (`x0` guards active) | **2 failures (`got=xxxxxxxx exp=00000000`)** | `x0` stays `0` via read muxes, but `x1` and `x2` start at `32'hxxxxxxxx`, failing the pre-`posedge` read-old-before-write checks. |
 
 ---
 
-## 3. Architectural & Hardware Takeaways
+## 2. `imem_rv32i.v` & `tb_imem_rv32i.v`
 
-1. **Why Keep Both the Write Guard AND Read Mux ("Belt-and-Suspenders")?**
-   * **Run 1** and **Run 2** prove that each `x0` protection independently masks the removal of the other during simulation when `initial` is present.
-   * However, in **real silicon / ASIC synthesis** (where `initial` is ignored and `SYNTHESIS` is defined):
-     * **Without the Read Mux (Run 2 alone in hardware):** `regs[0]` powers up to random `0`/`1` bits (or `X` in gate-level sim) and **stays stuck at that random garbage value forever** because the write guard blocks writes to `regs[0]`!
-     * **Without the Write Guard (Run 1 alone in hardware):** Every instruction with `rd = x0` (such as `nop` = `addi x0, x0, 0`, `slt` discarded results, or `jalr x0, ra, 0`) needlessly toggles 32 bit-cells or flip-flops on `regs[0]`, wasting dynamic power.
-   * Keeping **both** guarantees `x0 == 0` from power-on (`t=0`) in every ASIC/FPGA technology while preventing wasted switching activity on `x0` writes.
+### Baseline Addressing & Initialization
+* **Word Index Slice:** `wire [ADDR_BITS-1:0] word_index = imem_addr[ADDR_BITS+1 : 2];` (drops byte-offset bits `[1:0]` to convert byte addresses into 32-bit word indices).
+* **High-Address Bounds Check:** `wire in_range = (imem_addr[31 : ADDR_BITS+2] == 0);` (returns `32'h0000_0000` and logs a simulation warning instead of aliasing out-of-range PCs back to word `0`).
+* **Pre-Zeroed Memory Array (`ifndef SYNTHESIS`):** Loops across `0 .. DEPTH_WORDS-1` setting `mem[i] = 32'h0000_0000` before calling `$readmemh(INIT_FILE, mem)` so unwritten words return the defined RISC-V illegal instruction `0x00000000` rather than `32'hxxxxxxxx`.
 
-2. **What Commenting Out `ifndef SYNTHESIS` Teaches Us About Real Boot Code:**
-   * Notice that when `initial` is disabled, `tb_reg_file` flags `x1 old value before posedge: got=xxxxxxxx`.
-   * In physical hardware without a register-file reset pin, general-purpose registers `x1`–`x31` genuinely power up to unknown values! Software must **write** a register (e.g., `lui sp, ...`) before **reading** it.
-   * Our testbench check (`x1 == 0` before its first write) and bare-metal `test_vector_top.mem` (`addi sp, sp, -32` at PC `0x00` without prior `sp` init) specifically test agreement with `ISS.__init__`, which initializes `regs[1..31] = 0` for deterministic lockstep simulation.
+### Note on Missing-File Behaviour
+Because `mem[]` is filled with `32'h0000_0000` *before* `$readmemh(INIT_FILE, mem)` runs, a missing or misnamed `.mem` file (or running the simulator from the wrong working directory) no longer leaves `mem[0]` as `32'hxxxxxxxx`. Without an explicit guard, Check 1 would simply fail on all 10 words with `got=0x00000000`—which still fails loudly, but obscures the root cause.
+
+To keep missing-file diagnostics immediate and unambiguous, `tb_imem_rv32i.v` inspects `imem_rdata` at `imem_addr = 32'h0000_0000` right at startup:
+```verilog
+imem_addr = 32'h0000_0000;
+#1;
+if (imem_rdata === 32'h0000_0000 || ^imem_rdata === 1'bx) begin
+    $display("FATAL: program file not loaded (word 0 is %h). Check working directory and INIT_FILE.", imem_rdata);
+    $finish;
+end
+```
+
+### Wrong-Slice Fault-Injection Experiment (`imem_addr[ADDR_BITS-1 : 0]`)
+
+* **Injected Bug:** Replace `imem_addr[ADDR_BITS+1 : 2]` with `imem_addr[ADDR_BITS-1 : 0]` (`ADDR_BITS = 10`, `DEPTH_WORDS = 1024`), forgetting to skip the two byte-offset bits `imem_addr[1:0]`.
+* **Effect on Indexing:** Byte address `A` indexes `mem[A % 1024]` instead of `mem[A >> 2]`. Every word increment (`+4` bytes) jumps by **4 words** in `mem[]`, and byte offsets `+1, +2, +3` step across adjacent instruction words!
+
+#### Pass / Fail Table Across All Testbench Checks
+
+| Check | Test Case / Address | Expected (`[11:2]`) | Actual with Bug (`[9:0]`) | Pass / Fail | Why |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| **Startup Guard** | `0x0000_0000` (`k=0`) | `0x0010_0293` (`mem[0]`) | `0x0010_0293` (`mem[0]`) | **PASS** | `0 >> 2` and `0 & 0x3FF` both evaluate to index `0`. |
+| **1. Word Index (`k=0`)** | `0x0000_0000` | `0x0010_0293` (`mem[0]`) | `0x0010_0293` (`mem[0]`) | **PASS** | Address `0` is invariant to missing right-shift. |
+| **1. Word Index (`k=1`)** | `0x0000_0004` | `0x0000_0313` (`mem[1]`) | `0x0000_0013` (`mem[4]`) | **FAIL** | Reads `mem[4]` (`nop`) instead of `mem[1]`. |
+| **1. Word Index (`k=2`)** | `0x0000_0008` | `0x00B0_0393` (`mem[2]`) | `0x00A0_0513` (`mem[8]`) | **FAIL** | Reads `mem[8]` instead of `mem[2]`. |
+| **1. Word Index (`k=3..9`)** | `0x0000_000C` .. `0x0000_0024` | `mem[3]` .. `mem[9]` (all non-zero) | `0x0000_0000` (`mem[12]` .. `mem[36]`) | **FAIL (7x)** | Indices `12, 16, ..., 36` land past the 10-word program in zero-filled memory. |
+| **2. Byte Offsets (`k=0`)** | `0x01, 0x02, 0x03` (`4k+1..3`) | `0x0010_0293` (`mem[0]`) | `mem[1]`, `mem[2]`, `mem[3]` | **FAIL (3x)** | Low bits `[1:0]` step across three different instructions instead of being ignored. |
+| **2. Byte Offsets (`k=1`)** | `0x05, 0x06, 0x07` | `0x0000_0313` (`mem[1]`) | `mem[5]`, `mem[6]`, `mem[7]` | **FAIL (3x)** | Steps across `mem[5..7]`. |
+| **2. Byte Offsets (`k=2`)** | `0x09, 0x0A, 0x0B` | `0x00B0_0393` (`mem[2]`) | `mem[9]`, `0x0`, `0x0` | **FAIL (3x)** | `0x09` reads `mem[9]`; `0x0A` and `0x0B` read unwritten `mem[10..11] = 0`. |
+| **2. Byte Offsets (`k=3..9`)** | `4k+1..3` (`0x0D..0x27`) | `mem[3]` .. `mem[9]` (all non-zero) | `0x0000_0000` (`mem[13..39]`) | **FAIL (21x)** | All land in unwritten zero-filled slots (`index >= 13`), mismatching non-zero `expected_prog[3..9]`. |
+| **3a. Async Hop (word 7)** | `0x0000_001C` | `0xFE72_C8E3` (`mem[7]`) | `0x0000_0000` (`mem[28]`) | **FAIL** | Combinational `#1` timing works, but `mem[28]` is `0`. |
+| **3b. Async Hop (word 0)** | `0x0000_0000` | `0x0010_0293` (`mem[0]`) | `0x0010_0293` (`mem[0]`) | **PASS** | Address `0` maps to `mem[0]`. |
+| **3c. Async Hop (word 9)** | `0x0000_0024` | `0x0000_0073` (`mem[9]`) | `0x0000_0000` (`mem[36]`) | **FAIL** | Reads `mem[36] = 0`. |
+| **4a. Unwritten Word 10** | `0x0000_0028` | `0x0000_0000` (`mem[10]`) | `0x0000_0000` (`mem[40]`) | **PASS** | Both `mem[10]` and `mem[40]` are unwritten (`0`). |
+| **4b. Unwritten Word 256** | `0x0000_0400` | `0x0000_0000` (`mem[256]`) | `0x0010_0293` (`mem[0]`) | **FAIL** | `0x400` (`11'b100_0000_0000`) has `[9:0] == 0`, so the wrong slice wraps in-range byte address `0x400` back to `mem[0]`! |
+| **4c. Unwritten Word 1023** | `0x0000_0FFC` | `0x0000_0000` (`mem[1023]`) | `0x0000_0000` (`mem[1020]`) | **PASS** | `0xFFC & 0x3FF = 1020`, which is also unwritten (`0`). |
+| **5a–5c. Out-of-Range** | `0x1000`, `0x1014`, `0xFFFF_FFFC` | `0x0000_0000` + `WARNING` | `0x0000_0000` + `WARNING` | **PASS (3x)** | `in_range` checks `imem_addr[31:12] == 0` independently of `word_index` and forces `0`. |
+| **5d. In-Range Recovery** | `0x0000_0014` (word 5) | `0x0053_0333` (`mem[5]`) | `0x0000_0000` (`mem[20]`) | **FAIL** | Reads `mem[20] = 0` instead of `mem[5]`. |
+
+**Total Fault-Injection Result:** **43 failures** caught across Checks 1, 2, 3, 4b, and 5d (`0` failures on baseline `[ADDR_BITS+1:2]`).
