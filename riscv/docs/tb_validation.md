@@ -80,3 +80,49 @@ end
 | **5d. In-Range Recovery** | `0x0000_0014` (word 5) | `0x0053_0333` (`mem[5]`) | `0x0000_0000` (`mem[20]`) | **FAIL** | Reads `mem[20] = 0` instead of `mem[5]`. |
 
 **Total Fault-Injection Result:** **43 failures** caught across Checks 1, 2, 3, 4b, and 5d (`0` failures on baseline `[ADDR_BITS+1:2]`).
+
+---
+
+## 3. `ctrl_unit_rv32i.v` & `tb_ctrl_unit_rv32i.v`
+
+### Baseline Decoding Protections
+1. **Guarded `instr30` Check on `OPC_OP_IMM` (`0010011`):**
+   ```verilog
+   if (funct3 == 3'b101) begin
+       alu_op = {instr30, funct3}; // SRLI (0101) vs SRAI (1101)
+   end else begin
+       alu_op = {1'b0, funct3};    // Force bit 3 = 0 for ADDI..ANDI
+   end
+   ```
+   In I-type instructions (`ADDI`, `SLTI`, `SLTIU`, `XORI`, `ORI`, `ANDI`), `instr[30]` is simply bit 10 of the 12-bit immediate (`imm[10]`), *not* a `funct7` modifier. Only right-shifts (`funct3 == 3'b101`) use `instr[30]` to distinguish `SRLI` from `SRAI`.
+2. **Constant-Zero ALU Operand A Select for `LUI` (`0110111`):**
+   `LUI` sets `alu_a_sel = ALU_A_ZERO` (`2'b10`) so the shared main ALU computes `0 + imm_u = imm_u`, distinctly separated from `AUIPC`, which sets `alu_a_sel = ALU_A_PC` (`2'b01`) to compute `PC + imm_u`.
+
+### Deliberate-Bug Predictions vs. Measured Results (54 Cases Checked)
+
+| Experiment / Mutation | Pre-Run Prediction | Measured Simulation Result | Match? |
+| :--- | :--- | :--- | :---: |
+| **Bug 1:** `OPC_OP_IMM` always assigns `alu_op = {instr30, funct3};` (removing the `funct3 == 3'b101` guard) | **6 errors**, all on `alu_op`: `ADDI`, `SLTI`, `SLTIU`, `XORI`, `ORI`, and `ANDI` when `instr30 = 1`. `SRLI` and `SRAI` stay clean, as does `SLLI` (tested only with valid `instr30 = 0`). | **6 errors** out of 54 cases checked (exact match on all 6 `i30=1` I-type ALU cases). | **100% Match** |
+| **Bug 2:** `OPC_LUI` assigns `alu_a_sel = ALU_A_PC` (`2'b01`) instead of `ALU_A_ZERO` (`2'b10`) | **2 errors**, both on `alu_a_sel`: the baseline `LUI` case and the `Ignored i30=1 on LUI` case. All other 52 cases remain clean. | **2 errors** out of 54 cases checked (exact match on both `LUI` cases). | **100% Match** |
+
+### Raw Simulation Error Logs
+
+#### Experiment 1: Unconditional `{instr30, funct3}` in `OPC_OP_IMM`
+```text
+Error: I-type ADDI (i30=1): alu_op mismatch: got=1000 exp=0000
+Error: I-type SLTI (i30=1): alu_op mismatch: got=1010 exp=0010
+Error: I-type SLTIU (i30=1): alu_op mismatch: got=1011 exp=0011
+Error: I-type XORI (i30=1): alu_op mismatch: got=1100 exp=0100
+Error: I-type ORI (i30=1): alu_op mismatch: got=1110 exp=0110
+Error: I-type ANDI (i30=1): alu_op mismatch: got=1111 exp=0111
+Control unit test finished: 54 cases checked, 6 errors.
+```
+* **Architectural Impact:** Without this guard, an instruction like `addi x1, x0, 1024` (`imm = 12'h400`, which sets `instr[30] = 1`) emits `alu_op = 4'b1000` (`SUB`), computing `0 - 1024 = -1024` instead of `+1024`! Similarly, `SLTI`..`ANDI` emit undefined `4'b1xxx` ALU opcodes whenever `imm[10] == 1`.
+
+#### Experiment 2: `LUI` Uses `alu_a_sel = 2'b01` (`PC`) Instead of `2'b10` (`0`)
+```text
+Error: LUI: alu_a_sel mismatch: got=01 exp=10
+Error: Ignored i30=1 on LUI: alu_a_sel mismatch: got=01 exp=10
+Control unit test finished: 54 cases checked, 2 errors.
+```
+* **Architectural Impact:** Setting `alu_a_sel = 2'b01` turns `LUI` into `AUIPC` (`PC + imm_u`), silently passing any test where `LUI` happens to execute at `PC = 0x0000_0000` while corrupting `rd` at every non-zero `PC` (such as `lui s0, 0x1` at `PC = 0x0000_0014` in `test_vector_top`).
