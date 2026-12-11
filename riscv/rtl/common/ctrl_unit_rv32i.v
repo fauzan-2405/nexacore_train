@@ -89,9 +89,11 @@ module ctrl_unit_rv32i (
                 alu_b_sel = ALU_B_IMM;
                 if (funct3 == 3'b101) begin
                     alu_op = {instr30, funct3}; // SRLI (0101) vs SRAI (1101)
-                end else begin
+                end 
+                else begin
                     alu_op = {1'b0, funct3};    // Force bit 3 = 0 for ADDI..ANDI
                 end
+//                alu_op = {instr30, funct3}; // Deliberate bug
                 reg_write = 1'b1;
             end
 
@@ -132,7 +134,8 @@ module ctrl_unit_rv32i (
 
             OPC_LUI: begin
                 imm_sel   = IMM_U;
-                alu_a_sel = ALU_A_ZERO;
+                alu_a_sel = ALU_A_ZERO; // Real
+                //alu_a_sel = 01; // Deliberate bug
                 alu_b_sel = ALU_B_IMM;
                 reg_write = 1'b1;
             end
