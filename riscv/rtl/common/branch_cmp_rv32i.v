@@ -37,8 +37,8 @@ module branch_cmp_rv32i (
             default: cond = 1'b0;  // Unassigned funct3 codes 010 and 011
         endcase
 
-        //taken = branch_en & cond;   // Real
-        taken = cond;   // Deliberate bug
+        taken = branch_en & cond;   // Real
+        //taken = cond;   // Deliberate bug
     end
 
 endmodule
