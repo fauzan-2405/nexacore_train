@@ -1,11 +1,11 @@
 """Write encoded RV32I instruction lists to Verilog $readmemh (.mem) files.
 
 Usage examples (from riscv/):
-    # Write tb/test_loop_asm.mem
-    python .\\model\\write_mem.py --program test_loop_asm
-
     # Overwrite tb/imemory_rv32i.mem directly so Vivado runs it without changing INIT_FILE
-    python .\\model\\write_mem.py --program test_loop_asm -o .\\tb\\imemory_rv32i.mem
+    python .\\model\\write_mem.py --program test_load_store -o .\\tb\\imemory_rv32i.mem
+
+    # Or write a dedicated tb/test_load_store.mem file
+    python .\\model\\write_mem.py --program test_load_store
 
     # List all registered programs
     python .\\model\\write_mem.py --list
@@ -17,6 +17,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+from riscv_decode import sign_extend
 from riscv_encode import b_type, i_type, j_type, r_type, s_type, u_type
 
 MASK32 = 0xFFFFFFFF
@@ -31,6 +32,23 @@ def write_mem(words: Sequence[int], output_path: Path | str) -> Path:
     lines = [f"{w & MASK32:08X}" for w in words]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def li32(rd: int, val: int) -> list[int]:
+    """Expand a 32-bit constant load into [addi], [lui], or [lui, addi]."""
+    uval = val & MASK32
+    sval = sign_extend(uval, 32)
+    if -2048 <= sval <= 2047:
+        return [i_type(sval, rs1=0, funct3=0x0, rd=rd)]
+
+    lo12 = sign_extend(uval & 0xFFF, 12)
+    hi20 = ((uval - lo12) >> 12) & 0xFFFFF
+    if lo12 == 0:
+        return [u_type(hi20, rd=rd, opcode=0x37)]
+    return [
+        u_type(hi20, rd=rd, opcode=0x37),
+        i_type(lo12, rs1=rd, funct3=0x0, rd=rd),
+    ]
 
 
 # ------------------------------------------------------------------
@@ -57,10 +75,58 @@ TEST_X0_AND_SIGNED_BLT: list[int] = [
     0x00000073,                   # 0x14: ecall
 ]
 
-# Add any future test programs here to make them available via `--program <name>`
+TEST_LOAD_STORE: list[int] = [
+    # --- Part A: SW 0xDEADBEEF at 0x100 (-4(x1)) + 9 little-endian sub-word loads ---
+    *li32(1, 0x104),                                    # 0x00: addi x1, x0, 0x104
+    *li32(2, 0xDEADBEEF),                               # 0x04..0x08: lui + addi -> x2 = 0xDEADBEEF
+    s_type(-4, rs2=2, rs1=1, funct3=0x2),               # 0x0C: sw  x2, -4(x1) -> [0x100]=0xDEADBEEF
+    i_type(-4, rs1=1, funct3=0x2, rd=3,  opcode=0x03),  # 0x10: lw  x3, -4(x1) -> 0xDEADBEEF
+    i_type(-4, rs1=1, funct3=0x0, rd=4,  opcode=0x03),  # 0x14: lb  x4, -4(x1) -> 0xFFFFFFEF
+    i_type(-4, rs1=1, funct3=0x4, rd=5,  opcode=0x03),  # 0x18: lbu x5, -4(x1) -> 0x000000EF
+    i_type(-3, rs1=1, funct3=0x0, rd=6,  opcode=0x03),  # 0x1C: lb  x6, -3(x1) -> 0xFFFFFFBE
+    i_type(-3, rs1=1, funct3=0x4, rd=7,  opcode=0x03),  # 0x20: lbu x7, -3(x1) -> 0x000000BE
+    i_type(-4, rs1=1, funct3=0x1, rd=8,  opcode=0x03),  # 0x24: lh  x8, -4(x1) -> 0xFFFFBEEF
+    i_type(-4, rs1=1, funct3=0x5, rd=9,  opcode=0x03),  # 0x28: lhu x9, -4(x1) -> 0x0000BEEF
+    i_type(-2, rs1=1, funct3=0x1, rd=11, opcode=0x03),  # 0x2C: lh  x11,-2(x1) -> 0xFFFFDEAD
+    i_type(-2, rs1=1, funct3=0x5, rd=12, opcode=0x03),  # 0x30: lhu x12,-2(x1) -> 0x0000DEAD
+
+    # --- Part B: Partial SH/SB lane overwrites at 0x200 + positive sign-ext + lw x0 ---
+    *li32(1,  0x200),                                   # 0x34: addi x1, x0, 0x200
+    *li32(2,  0xFFFFFFFF),                              # 0x38: addi x2, x0, -1
+    *li32(13, 0xABCD1234),                              # 0x3C..0x40: lui + addi -> x13 = 0xABCD1234
+    *li32(14, 0x9988777A),                              # 0x44..0x48: lui + addi -> x14 = 0x9988777A
+    s_type(0, rs2=2,  rs1=1, funct3=0x2),               # 0x4C: sw x2,  0(x1) -> [0x200..203]=0xFFFFFFFF
+    s_type(2, rs2=13, rs1=1, funct3=0x1),               # 0x50: sh x13, 2(x1) -> [0x202..203]=0x1234
+    s_type(1, rs2=14, rs1=1, funct3=0x0),               # 0x54: sb x14, 1(x1) -> [0x201]    =0x7A
+    i_type(0, rs1=1, funct3=0x2, rd=15, opcode=0x03),   # 0x58: lw x15, 0(x1) -> 0x12347AFF
+    i_type(1, rs1=1, funct3=0x0, rd=16, opcode=0x03),   # 0x5C: lb x16, 1(x1) -> 0x0000007A (positive)
+    i_type(2, rs1=1, funct3=0x1, rd=17, opcode=0x03),   # 0x60: lh x17, 2(x1) -> 0x00001234 (positive)
+    i_type(8, rs1=1, funct3=0x2, rd=18, opcode=0x03),   # 0x64: lw x18, 8(x1) -> 0x00000000 (unwritten)
+    i_type(0, rs1=1, funct3=0x2, rd=0,  opcode=0x03),   # 0x68: lw x0,  0(x1) -> x0 stays 0
+
+    # --- Part C: 12-row sign/zero-extension table on 0x80FF7F01 at 0x000 ---
+    *li32(2, 0x80FF7F01),                               # 0x6C..0x70: lui + addi -> x2 = 0x80FF7F01
+    s_type(0, rs2=2, rs1=0, funct3=0x2),                # 0x74: sw  x2, 0(x0) -> [0x000]=0x80FF7F01
+    i_type(0, rs1=0, funct3=0x0, rd=19, opcode=0x03),   # 0x78: lb  x19, 0(x0) -> 0x00000001
+    i_type(1, rs1=0, funct3=0x0, rd=20, opcode=0x03),   # 0x7C: lb  x20, 1(x0) -> 0x0000007F
+    i_type(2, rs1=0, funct3=0x0, rd=21, opcode=0x03),   # 0x80: lb  x21, 2(x0) -> 0xFFFFFFFF
+    i_type(3, rs1=0, funct3=0x0, rd=22, opcode=0x03),   # 0x84: lb  x22, 3(x0) -> 0xFFFFFF80
+    i_type(0, rs1=0, funct3=0x4, rd=23, opcode=0x03),   # 0x88: lbu x23, 0(x0) -> 0x00000001
+    i_type(1, rs1=0, funct3=0x4, rd=24, opcode=0x03),   # 0x8C: lbu x24, 1(x0) -> 0x0000007F
+    i_type(2, rs1=0, funct3=0x4, rd=25, opcode=0x03),   # 0x90: lbu x25, 2(x0) -> 0x000000FF
+    i_type(3, rs1=0, funct3=0x4, rd=26, opcode=0x03),   # 0x94: lbu x26, 3(x0) -> 0x00000080
+    i_type(0, rs1=0, funct3=0x1, rd=27, opcode=0x03),   # 0x98: lh  x27, 0(x0) -> 0x00007F01
+    i_type(2, rs1=0, funct3=0x1, rd=28, opcode=0x03),   # 0x9C: lh  x28, 2(x0) -> 0xFFFF80FF
+    i_type(0, rs1=0, funct3=0x5, rd=29, opcode=0x03),   # 0xA0: lhu x29, 0(x0) -> 0x00007F01
+    i_type(2, rs1=0, funct3=0x5, rd=30, opcode=0x03),   # 0xA4: lhu x30, 2(x0) -> 0x000080FF
+
+    0x00000073,                                         # 0xA8: ecall
+]
+
 PROGRAMS: dict[str, list[int]] = {
     "test_loop_asm": TEST_LOOP_ASM,
     "x0_and_signed_blt": TEST_X0_AND_SIGNED_BLT,
+    "test_load_store": TEST_LOAD_STORE,
 }
 
 
