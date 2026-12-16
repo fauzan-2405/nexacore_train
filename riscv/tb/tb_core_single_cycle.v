@@ -55,6 +55,10 @@ module tb_core_single_cycle #(
             $finish;
         end
 
+        // Write aligned column headers (prefixed with '#' so scripts can skip them)
+        $fdisplay(trace_fd, "# pc     instr    rd rd_value next_pc  mem_we mem_addr mem_data");
+        $fdisplay(trace_fd, "# ------ -------- -- -------- -------- ------ -------- --------");
+
         // Hold reset across 3 rising clock edges, then release synchronously
         rst_n   = 1'b0;
         cycles  = 0;
@@ -72,7 +76,7 @@ module tb_core_single_cycle #(
                              INIT_FILE);
                 end
 
-                $fdisplay(trace_fd, "%08h %08h %02h %08h %08h %01h %08h %08h",
+                $fdisplay(trace_fd, "%08h %08h %02h %08h %08h %01h      %08h %08h",
                           retire_pc,
                           retire_instr,
                           retire_rd,
