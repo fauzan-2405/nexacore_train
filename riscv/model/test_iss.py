@@ -6,6 +6,7 @@ from riscv_encode import r_type, i_type, s_type, b_type, u_type, j_type
 from alu_ref import alu_ref
 from gen_dmem_vectors import DmemRef, MEM_BYTES
 from iss import ISS, RetireEntry
+from write_mem import TEST_LOAD_STORE, TEST_LOOP_ASM
 
 
 # ------------------------------------------------------------------
@@ -652,6 +653,52 @@ def test_max_steps_stops_infinite_loop():
     with pytest.raises(RuntimeError, match="max_steps=10"):
         cpu.run(max_steps=10)
 
+def test_load_store_program():
+    """End-to-end bootable load/store program shared directly with RTL via write_mem.py."""
+    cpu = ISS(TEST_LOAD_STORE)
+    log = cpu.run()
+
+    assert cpu.halted is True
+    assert len(log) == 43
+    assert cpu.regs[0] == 0
+
+    # Part A: 0xDEADBEEF stored at 0x100 and loaded across all little-endian lanes
+    assert cpu.regs[3]  == 0xDEADBEEF
+    assert cpu.regs[4]  == 0xFFFFFFEF
+    assert cpu.regs[5]  == 0x000000EF
+    assert cpu.regs[6]  == 0xFFFFFFBE
+    assert cpu.regs[7]  == 0x000000BE
+    assert cpu.regs[8]  == 0xFFFFBEEF
+    assert cpu.regs[9]  == 0x0000BEEF
+    assert cpu.regs[11] == 0xFFFFDEAD
+    assert cpu.regs[12] == 0x0000DEAD
+
+    # Part B: Partial SH/SB lane overwrites at 0x200 -> 0x12347AFF
+    assert cpu.regs[15] == 0x12347AFF
+    assert cpu.regs[16] == 0x0000007A
+    assert cpu.regs[17] == 0x00001234
+    assert cpu.regs[18] == 0x00000000
+
+    # Part C: 12-row sign/zero-extension table on 0x80FF7F01 at 0x000
+    assert cpu.regs[19] == 0x00000001
+    assert cpu.regs[20] == 0x0000007F
+    assert cpu.regs[21] == 0xFFFFFFFF
+    assert cpu.regs[22] == 0xFFFFFF80
+    assert cpu.regs[23] == 0x00000001
+    assert cpu.regs[24] == 0x0000007F
+    assert cpu.regs[25] == 0x000000FF
+    assert cpu.regs[26] == 0x00000080
+    assert cpu.regs[27] == 0x00007F01
+    assert cpu.regs[28] == 0xFFFF80FF
+    assert cpu.regs[29] == 0x00007F01
+    assert cpu.regs[30] == 0x000080FF
+
+    # Spot-check store RetireEntry masking (SW, SH, SB) and load to x0
+    assert log[3]  == RetireEntry(0x0C, TEST_LOAD_STORE[3],  0, 0, 0x10, 1, 0x100, 0xDEADBEEF)
+    assert log[20] == RetireEntry(0x50, TEST_LOAD_STORE[20], 0, 0, 0x54, 1, 0x202, 0x00001234)
+    assert log[21] == RetireEntry(0x54, TEST_LOAD_STORE[21], 0, 0, 0x58, 1, 0x201, 0x0000007A)
+    assert log[26] == RetireEntry(0x68, TEST_LOAD_STORE[26], 0, 0, 0x6C, 0, 0,     0)
+    
 # ------------------------------------------------------------------
 # 6. Test Vector Top Test
 # ------------------------------------------------------------------
