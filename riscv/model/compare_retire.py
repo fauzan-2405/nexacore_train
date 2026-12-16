@@ -16,7 +16,7 @@ from iss import ISS, RetireEntry
 ECALL_INSTR = 0x00000073
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MEM = REPO_ROOT / "tb" / "imemory_rv32i.mem"
-DEFAULT_RTL_LOG = REPO_ROOT / "tb" / "rtl_retire.log"
+DEFAULT_RTL_LOG = REPO_ROOT / "sw" / "rtl_retire.log"
 
 FIELD_NAMES = (
     "pc",
@@ -111,7 +111,7 @@ def compare_logs(
 
         if idx >= len(iss_log):
             messages.append(f"Mismatch at line {line_no} (ISS halted earlier than RTL):")
-            messages.append(f"  RTL: {rtl_raw_lines[idx].strip()}")
+            messages.append(f"  RTL: {format_entry(parse_rtl_line(rtl_raw_lines[idx])) if parse_rtl_line(rtl_raw_lines[idx]) else rtl_raw_lines[idx].strip()}")
             messages.append("  ISS: <EOF>")
             return False, messages
 
@@ -177,7 +177,7 @@ def main() -> int:
         "--rtl-log",
         type=Path,
         default=DEFAULT_RTL_LOG,
-        help="Path to RTL retire log file (default: tb/rtl_retire.log)",
+        help="Path to RTL retire log file (default: sw/rtl_retire.log)",
     )
     parser.add_argument(
         "--imem-addr-bits",
@@ -201,7 +201,9 @@ def main() -> int:
         return 2
 
     rtl_lines = [
-        line for line in args.rtl_log.read_text(encoding="utf-8").splitlines() if line.strip()
+        line
+        for line in args.rtl_log.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
     ]
     iss_log = run_iss_trace(
         mem_path=args.mem,
