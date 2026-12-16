@@ -2,7 +2,7 @@
 
 module tb_core_single_cycle #(
     parameter         INIT_FILE      = "imemory_rv32i.mem",
-    parameter         TRACE_FILE     = "rtl_retire.log",
+    parameter         TRACE_FILE     = "C:/Users/fauza/Documents/work/nexacore_train/nexacore_train/riscv/sw/rtl_retire.log",
     parameter integer IMEM_ADDR_BITS = 10,
     parameter integer DMEM_ADDR_BITS = 10,
     parameter integer MAX_CYCLES     = 2000
@@ -51,11 +51,11 @@ module tb_core_single_cycle #(
     initial begin
         trace_fd = $fopen(TRACE_FILE, "w");
         if (trace_fd == 0) begin
-            $display("FATAL: Could not open trace output file '%0s'.", TRACE_FILE);
+            $display("FATAL: Could not open trace output file '%0s' (ensure parent folder exists).", TRACE_FILE);
             $finish;
         end
 
-        // Write aligned column headers (prefixed with '#' so scripts can skip them)
+        // Write aligned column headers (prefixed with '#' so compare_retire.py skips them)
         $fdisplay(trace_fd, "# pc     instr    rd rd_value next_pc  mem_we mem_addr mem_data");
         $fdisplay(trace_fd, "# ------ -------- -- -------- -------- ------ -------- --------");
 
