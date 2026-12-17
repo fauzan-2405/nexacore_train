@@ -755,3 +755,39 @@ def test_vector_top_on_iss():
     assert last.instr == words[33]
     assert (last.instr & 0x7F) == 0x67  # JALR opcode
     assert last == RetireEntry(0x84, words[33], 0, 0, 0x00, 0, 0, 0)
+
+def test_vector_top_rtl_on_iss():
+    mem_path = Path(__file__).resolve().parent.parent / "tb" / "test_vector_top_rtl.mem"
+    words = _load_hex_mem(mem_path)
+    assert len(words) == 57
+
+    cpu = ISS(words)
+    log: list[RetireEntry] = []
+    max_steps = 1000
+
+    for _ in range(max_steps):
+        entry = cpu.step()
+        log.append(entry)
+        if entry.next_pc == 0:
+            break
+    else:
+        pytest.fail(f"Program did not return to next_pc == 0 within {max_steps} steps (last PC=0x{cpu.pc:08X})")
+
+    # 1. Instruction count & final register state
+    assert len(log) == 401
+    assert cpu.regs[10] == 1       # a0: (71 * 32 + 53 == 2325) -> 1
+    assert cpu.regs[5]  == 53      # t0 (x5): rem
+    assert cpu.regs[6]  == 2325    # t1 (x6): multiply(b, div) + rem
+    assert cpu.regs[7]  == 0       # t2 (x7): 2325 - 2325
+    assert cpu.regs[2]  == 0x1000  # sp (x2): restored to top of 4 KB Data RAM
+    assert cpu.regs[8]  == 0       # s0 (x8): callee-saved, restored
+    assert cpu.regs[9]  == 0       # s1 (x9): callee-saved, restored
+    assert cpu.regs[18] == 0       # s2 (x18): callee-saved, restored
+
+    # 2. Verify every Data RAM byte touched stays inside 4 KB (0x000..0xFFF)
+    assert all(0x000 <= addr <= 0xFFF for addr in cpu.dmem)
+    assert cpu._read_mem(0x00000FEC, 4) == 53  # 12(sp) when sp == 0x0FE0
+
+    # 3. Final retired instruction: `jalr zero, ra, 0` at word 34 (PC = 0x88)
+    last = log[-1]
+    assert last == RetireEntry(0x88, words[34], 0, 0, 0x00, 0, 0, 0)
