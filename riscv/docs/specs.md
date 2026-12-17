@@ -40,60 +40,56 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 
 ## RV32I Instruction Verification Coverage
 
-Legend:
-- `x` = Executed in program / test suite
-- `-` = Not executed in program
-
 **RTL `.mem` Programs:**
-1. **`imemory_rv32i`** — Default loop sum (`1..10`) using forward/backward `blt`
-2. **`test_loop_asm`** — Loop sum (`1..10`) using `bge` and unconditional `jal x0`
-3. **`x0_and_signed_blt`** — `x0` write-ignore check and signed `blt` (`-1 < 1`)
-4. **`test_load_store`** — Little-endian stores (`sw`/`sh`/`sb`), loads (`lw`/`lh`/`lhu`/`lb`/`lbu`), lane masking, and sign/zero extension
-5. **`test_vector_top_rtl`** — Stack frame allocation (`sp = 0x1000`), function calls (`division`, `remainder`, `multiply`), and callee-saved register restore
+- `imemory_rv32i` — Loop sum (`1..10`) using forward/backward `blt`
+- `test_loop_asm` — Loop sum (`1..10`) using `bge` and `jal x0`
+- `x0_and_signed_blt` — `x0` write-ignore check and signed `blt` (`-1 < 1`)
+- `test_load_store` — Little-endian `sw`/`sh`/`sb`, `lw`/`lh`/`lhu`/`lb`/`lbu`, lane masking, and sign/zero extension
+- `test_vector_top_rtl` — Stack frame (`sp = 0x1000`), `division`/`remainder`/`multiply` calls, and register restore
 
-| Category | Instruction | `imemory_rv32i` | `test_loop_asm` | `x0_and_signed_blt` | `test_load_store` | `test_vector_top_rtl` | `test_iss.py` Unit Tests | RTL Lockstep Covered? |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **U-Type** | `lui` | - | - | - | x | x | x | Yes |
-| **U-Type** | `auipc` | - | - | - | - | - | x | **No (Gap)** |
-| **Jumps** | `jal` | - | x | - | - | x | x | Yes |
-| **Jumps** | `jalr` | - | - | - | - | x | x | Yes *(even target only)* |
-| **Branches** | `beq` | - | - | - | - | - | x | **No (Gap)** |
-| **Branches** | `bne` | - | - | - | - | - | x | **No (Gap)** |
-| **Branches** | `blt` | x | - | x | - | x | x | Yes |
-| **Branches** | `bge` | - | x | - | - | x | x | Yes |
-| **Branches** | `bltu` | - | - | - | - | - | x | **No (Gap)** |
-| **Branches** | `bgeu` | - | - | - | - | - | x | **No (Gap)** |
-| **Loads** | `lb` | - | - | - | x | - | x | Yes |
-| **Loads** | `lh` | - | - | - | x | - | x | Yes |
-| **Loads** | `lw` | - | - | - | x | x | x | Yes |
-| **Loads** | `lbu` | - | - | - | x | - | x | Yes |
-| **Loads** | `lhu` | - | - | - | x | - | x | Yes |
-| **Stores** | `sb` | - | - | - | x | - | x | Yes |
-| **Stores** | `sh` | - | - | - | x | - | x | Yes |
-| **Stores** | `sw` | - | - | - | x | x | x | Yes |
-| **I-Type ALU** | `addi` | x | x | x | x | x | x | Yes |
-| **I-Type ALU** | `slti` | - | - | - | - | - | x | **No (Gap)** |
-| **I-Type ALU** | `sltiu` | - | - | - | - | x | x | Yes |
-| **I-Type ALU** | `xori` | - | - | - | - | - | x | **No (Gap)** |
-| **I-Type ALU** | `ori` | - | - | - | - | - | x | **No (Gap)** |
-| **I-Type ALU** | `andi` | - | - | - | - | - | x | **No (Gap)** |
-| **I-Type ALU** | `slli` | - | - | - | - | - | x | **No (Gap)** |
-| **I-Type ALU** | `srli` | - | - | - | - | - | x | **No (Gap)** |
-| **I-Type ALU** | `srai` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `add` | x | x | - | - | x | x | Yes |
-| **R-Type ALU** | `sub` | - | - | - | - | x | x | Yes |
-| **R-Type ALU** | `sll` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `slt` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `sltu` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `xor` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `srl` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `sra` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `or` | - | - | - | - | - | x | **No (Gap)** |
-| **R-Type ALU** | `and` | - | - | - | - | - | x | **No (Gap)** |
-| **System** | `ecall` | x | x | x | x | - | x | Yes |
-| **System** | `ebreak` | - | - | - | - | - | *(unimp guard)* | Intentionally unimplemented |
-| **Memory** | `fence` | - | - | - | - | - | *(unimp guard)* | Intentionally unimplemented |
+| Category | Instruction | Verified By (Tests) | RTL Lockstep |
+| :--- | :--- | :--- | :--- |
+| **U-Type** | `lui` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **U-Type** | `auipc` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **Jumps** | `jal` | `test_loop_asm`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **Jumps** | `jalr` | `test_vector_top_rtl` *(even target)*, `test_iss.py` *(even + odd target)* | [x] Partial *(odd target gap)* |
+| **Branches** | `beq` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **Branches** | `bne` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **Branches** | `blt` | `imemory_rv32i`, `x0_and_signed_blt`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **Branches** | `bge` | `test_loop_asm`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **Branches** | `bltu` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **Branches** | `bgeu` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **Loads** | `lb` | `test_load_store`, `test_iss.py` | [x] Yes |
+| **Loads** | `lh` | `test_load_store`, `test_iss.py` | [x] Yes |
+| **Loads** | `lw` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **Loads** | `lbu` | `test_load_store`, `test_iss.py` | [x] Yes |
+| **Loads** | `lhu` | `test_load_store`, `test_iss.py` | [x] Yes |
+| **Stores** | `sb` | `test_load_store`, `test_iss.py` | [x] Yes |
+| **Stores** | `sh` | `test_load_store`, `test_iss.py` | [x] Yes |
+| **Stores** | `sw` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `addi` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `slti` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **I-Type ALU** | `sltiu` | `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `xori` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **I-Type ALU** | `ori` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **I-Type ALU** | `andi` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **I-Type ALU** | `slli` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **I-Type ALU** | `srli` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **I-Type ALU** | `srai` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `add` | `imemory_rv32i`, `test_loop_asm`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sub` | `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sll` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `slt` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `sltu` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `xor` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `srl` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `sra` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `or` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **R-Type ALU** | `and` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **System** | `ecall` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **System** | `ebreak` | `test_iss.py` *(unimplemented guard)* | N/A *(Unimplemented)* |
+| **Memory** | `fence` | `test_iss.py` *(unimplemented guard)* | N/A *(Unimplemented)* |
 
 ### Coverage Summary
 - **Python ISS (`test_iss.py`):** 38 / 38 implemented RV32I instructions verified (plus `NotImplementedError` guards for `ebreak` and `fence`).
-- **RTL Lockstep `.mem` Suite (`compare_retire.py`):** 18 / 38 implemented RV32I instructions verified end-to-end; 20 instructions (`auipc`, 4 branches, 8 I-type ALU ops, 8 R-type ALU ops) plus odd-address `jalr` bit-0 clearing remain to be added to `.mem` regression tests.
+- **RTL Lockstep (`compare_retire.py`):** 18 / 38 implemented RV32I instructions verified via `.mem` programs; 20 instructions (`auipc`, 4 branches, 7 I-type ALU ops, 8 R-type ALU ops) plus odd-target `jalr` bit-0 clearing remain open.
