@@ -53,16 +53,22 @@ def li32(rd: int, val: int) -> list[int]:
     ]
 
 
-def build_alu_cases_program() -> list[int]:
-    """Build a bootable program executing every vector in cases.ALU_CASES."""
+def build_alu_program() -> tuple[list[int], list[int]]:
+    """Build test_alu program and record the word index of each ALU_CASES instruction."""
     prog: list[int] = []
+    case_indices: list[int] = []
+
     for _name, word, a, b, _expected in ALU_CASES:
         prog.extend(li32(1, a))
-        if (word & 0x7F) == 0x33:  # R-type reads rs2 = x2
-            prog.extend(li32(2, b))
-        prog.append(word)          # Writes result to x3 (logged in retire_rd_value)
-    prog.append(0x00000073)        # ecall
-    return prog
+        prog.extend(li32(2, b))
+        case_indices.append(len(prog))  # Straight-line: word index == retire log index
+        prog.append(word)
+
+    prog.append(0x00000073)  # ecall
+    return prog, case_indices
+
+
+TEST_ALU, TEST_ALU_INDICES = build_alu_program()
 
 
 def build_branch_cases_program() -> list[int]:
@@ -149,14 +155,14 @@ TEST_LOAD_STORE: list[int] = [
     0x00000073,                                         # 0xA8: ecall
 ]
 
-TEST_ALU_CASES: list[int] = build_alu_cases_program()
+# TEST_ALU_CASES: list[int] = build_alu_cases_program()
 TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
 
 PROGRAMS: dict[str, list[int]] = {
     "test_loop_asm": TEST_LOOP_ASM,
     "x0_and_signed_blt": TEST_X0_AND_SIGNED_BLT,
     "test_load_store": TEST_LOAD_STORE,
-    "test_alu_cases": TEST_ALU_CASES,
+    "test_alu": TEST_ALU,
     "test_branch_cases": TEST_BRANCH_CASES,
 }
 

@@ -9,7 +9,8 @@ from iss import ISS, RetireEntry
 from write_mem import TEST_LOAD_STORE, TEST_LOOP_ASM
 from cases import ALU_CASES, BRANCH_CASES
 from write_mem import (
-    TEST_ALU_CASES,
+    TEST_ALU,
+    TEST_ALU_INDICES,
     TEST_BRANCH_CASES,
     TEST_LOAD_STORE,
     TEST_LOOP_ASM,
@@ -620,15 +621,19 @@ def test_load_store_program():
     assert log[21] == RetireEntry(0x54, TEST_LOAD_STORE[21], 0, 0, 0x58, 1, 0x201, 0x0000007A)
     assert log[26] == RetireEntry(0x68, TEST_LOAD_STORE[26], 0, 0, 0x6C, 0, 0,     0)
 
-def test_alu_cases_program():
-    """Verify the bootable TEST_ALU_CASES program matches every expected x3 write."""
-    cpu = ISS(TEST_ALU_CASES)
+def test_alu_program_on_iss():
+    """Run TEST_ALU and verify each case's retired entry by its recorded word index."""
+    cpu = ISS(TEST_ALU)
     log = cpu.run()
 
     assert cpu.halted is True
-    assert len(log) == 112
-    x3_writes = [entry.rd_value for entry in log if entry.rd == 3]
-    assert x3_writes == [expected for *_, expected in ALU_CASES]
+    assert len(log) == len(TEST_ALU)  # 128 straight-line instructions
+
+    for idx, (name, _word, _a, _b, expected) in zip(TEST_ALU_INDICES, ALU_CASES):
+        assert log[idx].rd == 3, f"{name} (row {idx + 1}): expected rd=3, got {log[idx].rd}"
+        assert log[idx].rd_value == expected, (
+            f"{name} (row {idx + 1}): expected 0x{expected:08X}, got 0x{log[idx].rd_value:08X}"
+        )
 
 
 def test_branch_cases_program():
