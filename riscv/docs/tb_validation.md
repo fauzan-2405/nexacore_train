@@ -126,3 +126,50 @@ Error: Ignored i30=1 on LUI: alu_a_sel mismatch: got=01 exp=10
 Control unit test finished: 54 cases checked, 2 errors.
 ```
 * **Architectural Impact:** Setting `alu_a_sel = 2'b01` turns `LUI` into `AUIPC` (`PC + imm_u`), silently passing any test where `LUI` happens to execute at `PC = 0x0000_0000` while corrupting `rd` at every non-zero `PC` (such as `lui s0, 0x1` at `PC = 0x0000_0014` in `test_vector_top`).
+
+
+## 4. Regression Suite Under Test
+
+- **Original / baseline programs:** `imemory_rv32i` (loop sum with `blt`), `test_loop_asm` (loop sum with `bge` + `jal x0`), `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`
+- **Full-coverage programs:** `test_alu`, `test_branch`, `test_jump_upper` (`test_jump`)
+
+---
+
+### Fault-Injection Summary Table
+
+| # | RTL Mutation | Failing Program(s) | Passing Programs | First Mismatch in `compare_retire.py` |
+| :---: | :--- | :--- | :--- | :--- |
+| **1** | `jump_target = ex_alu_out` (remove `& ~1` bit-0 clear on `JALR`) | **`test_jump_upper`** *(0 of the old programs fail)* | All old programs (`imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`), `test_alu`, `test_branch` | **`test_jump_upper` — Retired Row 8** (`PC = 0x00000020`, `jalr x0, x8, 0` with `x8 = 0x29`): `next_pc` logs `0x00000029` instead of `0x00000028` |
+| **2** | `load_extend` treats `LB` as `LBU` (zero-extends instead of sign-extending) | **`test_load_store`** | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump_upper` | **`test_load_store` — Retired Row 6** (`PC = 0x00000014`, `lb x4, -4(x1)` on byte `0xEF`): `rd_value` logs `0x000000EF` instead of `0xFFFFFFEF` |
+| **3** | `wb_mux` sends `ex_alu_out` instead of `pc_4_add` for `JAL` and `JALR` | **`test_vector_top_rtl`** *(old)*, **`test_jump_upper`** *(new)* | `imemory_rv32i`, **`test_loop_asm`**, `x0_and_signed_blt`, `test_load_store`, `test_alu`, `test_branch` | **`test_vector_top_rtl` — Retired Row 12** (`PC = 0x0000002C`, `jal ra, division`): `rd_value` logs `0x000000AC` instead of `0x00000030` (and `jalr zero, ra, 0` loops forever in `division`) |
+| **4** | Remove `$signed` from `SRA` in the ALU (`>>>` behaves as logical `>>`) | **`test_alu`** | All old programs (`imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`), `test_branch`, `test_jump_upper` | **`test_alu` — Retired Row 61** (`PC = 0x000000F0`, `sra x3, x1, x2` with `0x80000000 >>> 1`): `rd_value` logs `0x40000000` instead of `0xC0000000` |
+| **5** | Remove `$signed` from `BLT` in `branch_cmp` (`<` compares unsigned) | **`test_branch`**, **`x0_and_signed_blt`** | `imemory_rv32i`, `test_loop_asm`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_jump_upper` | **`test_branch` — Retired Row 25** (`PC = 0x00000068`, `blt x1, x2, +8` with `-1 < 1`): `next_pc` logs `0x0000006C` (not taken) instead of `0x00000070` (taken) |
+
+---
+
+### Detailed Mutation Analysis
+
+#### 1. Remove Bit-0 Clear on `jump_target` (`jump_target = ex_alu_out`)
+- **Old programs:** None fail. `JAL` and B-type branches encode even offsets (`imm[0] = 0`) added to 4-byte-aligned PCs. In `test_vector_top_rtl`, `jalr zero, ra, 0` only ever jumps to `ra` values produced by `jal ra, ...` (`PC + 4`, a multiple of 4) or reset (`0x0`), so `(rs1 + imm)` already has bit 0 equal to `0`.
+- **Gap closed by `test_jump_upper`:** At `0x1C`, `addi x8, x6, 25` constructs the odd target address `0x00000029`. At **Retired Row 8 (`PC = 0x20`, `jalr x0, x8, 0`)**, the ISS clears bit 0 and expects `next_pc = 0x00000028`, whereas the mutated RTL outputs `next_pc = 0x00000029`, triggering an immediate `next_pc` mismatch in `compare_retire.py`.
+
+#### 2. `load_extend` Treats `LB` as `LBU`
+- **Failing program:** `test_load_store` (the only program executing byte loads).
+- **Exact failure point:** After storing `0xDEADBEEF` to `0x100`, **Retired Row 6 (`PC = 0x14`, `ffc08203`: `lb x4, -4(x1)`)** loads byte lane 0 (`0xEF`, MSB = `1`). Without sign extension, RTL writes `0x000000EF` instead of `0xFFFFFFEF` and fails `compare_retire.py` on `rd_value` (as do subsequent negative `lb` rows at `0x1C`, `0x80`, and `0x84`).
+
+#### 3. `wb_mux` Sends `ex_alu_out` Instead of `pc_4_add` for `JAL` and `JALR`
+- **Why `test_loop_asm` still passes:** Although `test_loop_asm` executes `jal x0, -12` ten times, its destination register is `x0` (`rd = 0`). Writes to `x0` are discarded by the register file and masked to `0x00000000` in the retire log, hiding the corrupted writeback mux output.
+- **Old program that uses and reads a real link value:** **`test_vector_top_rtl`** (and the archived 56-word `test_vector_top`). `main` executes `jal ra, division`, writing to `ra` (`x1 != 0`), and `division` reads `ra` back via `jalr zero, ra, 0` to return.
+  - **Lockstep failure:** Caught immediately at **Retired Row 12 (`PC = 0x2C`, `080000ef`)** in 57-word `test_vector_top_rtl` (or Row 11 at `PC = 0x28` in 56-word `test_vector_top`), where `rd_value` logs the jump target `0x000000AC` (`division`) instead of `PC + 4` (`0x00000030`).
+  - **Runtime failure:** When `division` executes `jalr zero, ra, 0`, it jumps back to `division` (`0xAC`) instead of returning to `main`, causing an infinite loop until `MAX_CYCLES` times out.
+- **New program:** **`test_jump_upper`** also fails at **Retired Row 6 (`PC = 0x14`, `jalr x7, x6, 12`)**, logging `rd_value = 0x0000001C` instead of `0x00000018` (and again at `0x30` and `0x38`).
+
+#### 4. Remove `$signed` from `SRA` in the ALU
+- **Failing program:** `test_alu` (covers both `SRA` and `SRAI`; none of the older programs use arithmetic right shift).
+- **Exact failure point:** In the 128-word `test_alu` program, Case 20 (`"sra 0x80000000 by 1"`) retires at **Retired Row 61 (`PC = 0x0F0`, `4020d1b3`: `sra x3, x1, x2`)**. Without `$signed`, `0x80000000 >>> 1` zero-fills bit 31 and produces `rd_value = 0x40000000` instead of `0xC0000000` (and subsequently fails `"sra 0xFFFFFFFF by 31"` at Row 64 / `PC = 0x0FC` and `"srai 0x80000000 by 31"` at Row 124 / `PC = 0x1EC` if shared shift logic is used).
+
+#### 5. Remove `$signed` from `BLT` in `branch_cmp`
+- **Failing programs:** `test_branch` and `x0_and_signed_blt`.
+  - **`test_branch`:** Fails at **Retired Row 25 (`PC = 0x68`, `0020c463`: `blt x1, x2, +8`)** on Case 5 (`"blt taken (-1 < 1 signed)"`, `x1 = 0xFFFFFFFF`, `x2 = 0x00000001`). Unsigned comparison evaluates `0xFFFFFFFF < 1` as false, logging `next_pc = 0x0000006C` instead of `0x00000070` and executing the fall-through marker `addi x3, x0, 5`.
+  - **`x0_and_signed_blt`:** Also fails at **Retired Row 4 (`PC = 0x0C`, `blt x5, x6, +8` with `-1` vs. `1`)**, falling through to `0x10` instead of branching to `0x14`.
+- **Why `imemory_rv32i` and `test_vector_top_rtl` still pass:** Both execute `blt` exclusively on non-negative operands (`1..11` in `imemory_rv32i`, and `0..2325` vs. `71` in `division` / `remainder` of `test_vector_top_rtl`), where MSB = `0` and signed `<` agrees with unsigned `<`[cite: 2, 4, 5].
