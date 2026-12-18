@@ -15,6 +15,7 @@ from write_mem import (
     TEST_BRANCH_PCS,
     TEST_LOAD_STORE,
     TEST_LOOP_ASM,
+    TEST_JUMP
 )
 
 
@@ -658,6 +659,32 @@ def test_branch_program_on_iss():
         # Confirm the marker addi at pc + 4 retired if and only if NOT taken
         assert ((pc + 4) in by_pc) is (not taken)
 
+def test_jump_program_on_iss():
+    """Verify AUIPC, negative LUI, JAL, and JALR corners (odd target, rd==rs1, non-zero imm)."""
+    cpu = ISS(TEST_JUMP)
+    log = cpu.run()
+
+    assert cpu.halted is True
+    assert len(log) == 13  # 17 words minus 4 skipped `addi x20` instructions
+
+    # Hand-computed final register values
+    assert cpu.regs[0]  == 0x00000000  # x0 stays hardwired to 0
+    assert cpu.regs[3]  == 0xFFFFF004  # 0x04 + 0xFFFFF000 (negative AUIPC at non-zero PC)
+    assert cpu.regs[4]  == 0x00001008  # 0x08 + 0x00001000 (positive AUIPC)
+    assert cpu.regs[5]  == 0x80000000  # 0x80000 << 12 (negative LUI)
+    assert cpu.regs[6]  == 0x00000010  # 0x10 + 0x0 (base PC capture)
+    assert cpu.regs[7]  == 0x00000018  # link PC+4 from `jalr x7, x6, 12` at 0x14
+    assert cpu.regs[8]  == 0x00000029  # 0x10 + 25 (odd target address)
+    assert cpu.regs[9]  == 0x00000034  # link PC+4 from `jalr x9, x9, 0` at 0x30 (overwrote 0x38)
+    assert cpu.regs[10] == 0x0000003C  # link PC+4 from `jal x10, 8` at 0x38
+    assert cpu.regs[20] == 0x00000000  # proves 0x18, 0x24, 0x34, and 0x3C were all skipped
+
+    # Confirm none of the skipped PCs appear in the retire log, and spot-check JALR corners
+    retired_pcs = {entry.pc for entry in log}
+    assert retired_pcs.isdisjoint({0x18, 0x24, 0x34, 0x3C})
+    assert log[7]  == RetireEntry(0x20, TEST_JUMP[8],  0, 0x00000000, 0x28)  # odd target & ~1 -> 0x28
+    assert log[10] == RetireEntry(0x30, TEST_JUMP[12], 9, 0x00000034, 0x38)  # rd == rs1
+    
 # ------------------------------------------------------------------
 # 6. Test Vector Top Test
 # ------------------------------------------------------------------

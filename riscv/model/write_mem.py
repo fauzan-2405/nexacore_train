@@ -162,6 +162,26 @@ TEST_LOAD_STORE: list[int] = [
     0x00000073,                                         # 0xA8: ecall
 ]
 
+TEST_JUMP: list[int] = [
+    i_type(0,  rs1=0, funct3=0x0, rd=0),                   # 0x00: addi  x0, x0, 0 (nop)
+    u_type(0xFFFFF, rd=3, opcode=0x17),                    # 0x04: auipc x3, 0xFFFFF
+    u_type(0x1,     rd=4, opcode=0x17),                    # 0x08: auipc x4, 0x1
+    u_type(0x80000, rd=5, opcode=0x37),                    # 0x0C: lui   x5, 0x80000
+    u_type(0x0,     rd=6, opcode=0x17),                    # 0x10: auipc x6, 0x0
+    i_type(12, rs1=6, funct3=0x0, rd=7,  opcode=0x67),     # 0x14: jalr  x7, x6, 12   -> 0x1C
+    i_type(99, rs1=0, funct3=0x0, rd=20),                  # 0x18: addi  x20, x0, 99  (skipped)
+    i_type(25, rs1=6, funct3=0x0, rd=8),                   # 0x1C: addi  x8, x6, 25   -> 0x29 (odd)
+    i_type(0,  rs1=8, funct3=0x0, rd=0,  opcode=0x67),     # 0x20: jalr  x0, x8, 0    -> 0x28 (& ~1)
+    i_type(98, rs1=0, funct3=0x0, rd=20),                  # 0x24: addi  x20, x0, 98  (skipped)
+    u_type(0x0,     rd=9, opcode=0x17),                    # 0x28: auipc x9, 0x0      -> 0x28
+    i_type(16, rs1=9, funct3=0x0, rd=9),                   # 0x2C: addi  x9, x9, 16   -> 0x38
+    i_type(0,  rs1=9, funct3=0x0, rd=9,  opcode=0x67),     # 0x30: jalr  x9, x9, 0    -> 0x38, x9=0x34
+    i_type(97, rs1=0, funct3=0x0, rd=20),                  # 0x34: addi  x20, x0, 97  (skipped)
+    j_type(8,  rd=10),                                     # 0x38: jal   x10, 8       -> 0x40
+    i_type(96, rs1=0, funct3=0x0, rd=20),                  # 0x3C: addi  x20, x0, 96  (skipped)
+    0x00000073,                                            # 0x40: ecall
+]
+
 # TEST_ALU_CASES: list[int] = build_alu_cases_program()
 # TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
 
@@ -171,6 +191,7 @@ PROGRAMS: dict[str, list[int]] = {
     "test_load_store": TEST_LOAD_STORE,
     "test_alu": TEST_ALU,
     "test_branch": TEST_BRANCH,
+    "test_jump": TEST_JUMP,
 }
 
 
