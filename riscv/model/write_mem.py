@@ -2,10 +2,11 @@
 
 Usage examples (from riscv/):
     # Overwrite tb/imemory_rv32i.mem directly so Vivado runs it without changing INIT_FILE
-    python .\\model\\write_mem.py --program test_load_store -o .\\tb\\imemory_rv32i.mem
+    python .\\model\\write_mem.py --program test_alu_cases -o .\\tb\\imemory_rv32i.mem
+    python .\\model\\write_mem.py --program test_branch_cases -o .\\tb\\imemory_rv32i.mem
 
-    # Or write a dedicated tb/test_load_store.mem file
-    python .\\model\\write_mem.py --program test_load_store
+    # Or write dedicated tb/<program>.mem files
+    python .\\model\\write_mem.py --program test_alu_cases
 
     # List all registered programs
     python .\\model\\write_mem.py --list
@@ -17,6 +18,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+from cases import ALU_CASES, BRANCH_CASES
 from riscv_decode import sign_extend
 from riscv_encode import b_type, i_type, j_type, r_type, s_type, u_type
 
@@ -49,6 +51,30 @@ def li32(rd: int, val: int) -> list[int]:
         u_type(hi20, rd=rd, opcode=0x37),
         i_type(lo12, rs1=rd, funct3=0x0, rd=rd),
     ]
+
+
+def build_alu_cases_program() -> list[int]:
+    """Build a bootable program executing every vector in cases.ALU_CASES."""
+    prog: list[int] = []
+    for _name, word, a, b, _expected in ALU_CASES:
+        prog.extend(li32(1, a))
+        if (word & 0x7F) == 0x33:  # R-type reads rs2 = x2
+            prog.extend(li32(2, b))
+        prog.append(word)          # Writes result to x3 (logged in retire_rd_value)
+    prog.append(0x00000073)        # ecall
+    return prog
+
+
+def build_branch_cases_program() -> list[int]:
+    """Build a bootable program executing every vector in cases.BRANCH_CASES."""
+    prog: list[int] = []
+    for _name, funct3, a, b, _taken in BRANCH_CASES:
+        prog.extend(li32(1, a))
+        prog.extend(li32(2, b))
+        prog.append(b_type(8, rs2=2, rs1=1, funct3=funct3))  # Taken skips +8
+        prog.append(i_type(1, rs1=3, funct3=0x0, rd=3))      # Not-taken increments x3
+    prog.append(0x00000073)                                  # ecall
+    return prog
 
 
 # ------------------------------------------------------------------
@@ -123,10 +149,15 @@ TEST_LOAD_STORE: list[int] = [
     0x00000073,                                         # 0xA8: ecall
 ]
 
+TEST_ALU_CASES: list[int] = build_alu_cases_program()
+TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
+
 PROGRAMS: dict[str, list[int]] = {
     "test_loop_asm": TEST_LOOP_ASM,
     "x0_and_signed_blt": TEST_X0_AND_SIGNED_BLT,
     "test_load_store": TEST_LOAD_STORE,
+    "test_alu_cases": TEST_ALU_CASES,
+    "test_branch_cases": TEST_BRANCH_CASES,
 }
 
 
