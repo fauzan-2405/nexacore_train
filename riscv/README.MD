@@ -116,3 +116,14 @@ Every program below has been verified both in `pytest model/` and in Vivado RTL 
 | `tb/test_alu.mem` | `128` | **PASS** | All 41 `ALU_CASES` corner vectors across all 10 R-type and 9 I-type ALU ops |
 | `tb/test_branch.mem` | `51` | **PASS** | All 12 `BRANCH_CASES` taken/not-taken vectors across `beq`, `bne`, `blt`, `bge`, `bltu`, `bgeu` |
 | `tb/test_jump.mem` | `13` | **PASS** | `auipc` (`+/-` offsets), negative `lui`, `jal`, and `jalr` corners (odd target `& ~1`, `rd == rs1`, `imm != 0`) |
+
+---
+
+## Known Limitations & Design Notes
+
+* **No Misalignment Traps:** Misaligned loads, stores, and instruction fetches are not trapped in hardware.
+* **Partial Instruction Decoding:** Illegal and unsupported encodings decode as valid instructions rather than raising an illegal-instruction exception (for example, `MUL` decodes and executes as `ADD` because `ctrl_unit_rv32i` inspects `opcode`, `funct3`, and `instr[30]`).
+* **All-Zero Word (`0x00000000`) Handling:** A zero instruction word retires as a `NOP` in the RTL, whereas it raises an error in the Python ISS (`iss.py`).
+* **System & Memory-Ordering Instructions:** `ecall` and `ebreak` retire as `NOP`s until Week 6 (with `ecall` used as the simulation halt trigger), and `fence` retires as a `NOP`.
+* **Simulation-Only Memory Models:** Instruction and data memories (`imem_rv32i`, `dmem_rv32i`) are behavioral Verilog arrays, and `$readmemh` initialization is for simulation rather than ASIC/FPGA synthesis as-is.
+* **Address-Zero Halt Convention:** Any jump or taken branch targeting byte address `0x00000000` (`next_pc == 0`, such as `jalr zero, ra, 0` returning from `main` with `ra = 0`) terminates the run in both the RTL testbench and the ISS lockstep harness.
