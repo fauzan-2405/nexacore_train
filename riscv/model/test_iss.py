@@ -11,7 +11,8 @@ from cases import ALU_CASES, BRANCH_CASES
 from write_mem import (
     TEST_ALU,
     TEST_ALU_INDICES,
-    TEST_BRANCH_CASES,
+    TEST_BRANCH,
+    TEST_BRANCH_PCS,
     TEST_LOAD_STORE,
     TEST_LOOP_ASM,
 )
@@ -636,15 +637,26 @@ def test_alu_program_on_iss():
         )
 
 
-def test_branch_cases_program():
-    """Verify the bootable TEST_BRANCH_CASES program skips on taken and increments x3 on not-taken."""
-    cpu = ISS(TEST_BRANCH_CASES)
+def test_branch_program_on_iss():
+    """Run TEST_BRANCH and verify every branch decision via its retired next_pc."""
+    cpu = ISS(TEST_BRANCH)
     log = cpu.run()
 
     assert cpu.halted is True
-    assert len(log) == 51
-    expected_not_taken = sum(1 for *_, taken in BRANCH_CASES if not taken)
-    assert cpu.regs[3] == expected_not_taken
+    by_pc = {entry.pc: entry for entry in log}
+    assert len(by_pc) == len(log)  # Every address executes at most once
+
+    for pc, (name, _funct3, _a, _b, taken) in zip(TEST_BRANCH_PCS, BRANCH_CASES):
+        assert pc in by_pc, f"Branch '{name}' at PC=0x{pc:08X} did not retire"
+        entry = by_pc[pc]
+        expected_next_pc = (pc + 8) if taken else (pc + 4)
+        assert (entry.next_pc == pc + 8) is taken
+        assert entry.next_pc == expected_next_pc, (
+            f"{name} (PC=0x{pc:08X}): expected next_pc=0x{expected_next_pc:08X}, "
+            f"got 0x{entry.next_pc:08X}"
+        )
+        # Confirm the marker addi at pc + 4 retired if and only if NOT taken
+        assert ((pc + 4) in by_pc) is (not taken)
 
 # ------------------------------------------------------------------
 # 6. Test Vector Top Test

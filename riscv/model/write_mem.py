@@ -71,16 +71,23 @@ def build_alu_program() -> tuple[list[int], list[int]]:
 TEST_ALU, TEST_ALU_INDICES = build_alu_program()
 
 
-def build_branch_cases_program() -> list[int]:
-    """Build a bootable program executing every vector in cases.BRANCH_CASES."""
+def build_branch_program() -> tuple[list[int], list[int]]:
+    """Build test_branch program and record the byte PC of each branch instruction."""
     prog: list[int] = []
-    for _name, funct3, a, b, _taken in BRANCH_CASES:
+    branch_pcs: list[int] = []
+
+    for case_num, (_name, funct3, a, b, _taken) in enumerate(BRANCH_CASES, start=1):
         prog.extend(li32(1, a))
         prog.extend(li32(2, b))
-        prog.append(b_type(8, rs2=2, rs1=1, funct3=funct3))  # Taken skips +8
-        prog.append(i_type(1, rs1=3, funct3=0x0, rd=3))      # Not-taken increments x3
-    prog.append(0x00000073)                                  # ecall
-    return prog
+        branch_pcs.append(4 * len(prog))
+        prog.append(b_type(8, 2, 1, funct3))          # taken: skips +8
+        prog.append(i_type(case_num, 0, 0x0, 3))      # addi x3, x0, case_num (runs if NOT taken)
+
+    prog.append(0x00000073)  # ecall (a taken last branch lands right here)
+    return prog, branch_pcs
+
+
+TEST_BRANCH, TEST_BRANCH_PCS = build_branch_program()
 
 
 # ------------------------------------------------------------------
@@ -156,14 +163,14 @@ TEST_LOAD_STORE: list[int] = [
 ]
 
 # TEST_ALU_CASES: list[int] = build_alu_cases_program()
-TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
+# TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
 
 PROGRAMS: dict[str, list[int]] = {
     "test_loop_asm": TEST_LOOP_ASM,
     "x0_and_signed_blt": TEST_X0_AND_SIGNED_BLT,
     "test_load_store": TEST_LOAD_STORE,
     "test_alu": TEST_ALU,
-    "test_branch_cases": TEST_BRANCH_CASES,
+    "test_branch": TEST_BRANCH,
 }
 
 
