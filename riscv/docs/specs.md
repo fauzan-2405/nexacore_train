@@ -46,19 +46,22 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 - `x0_and_signed_blt` — `x0` write-ignore check and signed `blt` (`-1 < 1`)
 - `test_load_store` — Little-endian `sw`/`sh`/`sb`, `lw`/`lh`/`lhu`/`lb`/`lbu`, lane masking, and sign/zero extension
 - `test_vector_top_rtl` — Stack frame (`sp = 0x1000`), `division`/`remainder`/`multiply` calls, and register restore
+- `test_alu` — All 41 `ALU_CASES` corner vectors across all 10 R-type and 9 I-type ALU operations
+- `test_branch` — All 12 `BRANCH_CASES` taken/not-taken vectors across all 6 conditional branches
+- `test_jump` — `auipc` (`+/-` offsets), negative `lui`, `jal` (`rd != x0`), and `jalr` corners (odd target `& ~1`, `rd == rs1`, non-zero offset)
 
 | Category | Instruction | Verified By (Tests) | RTL Lockstep |
 | :--- | :--- | :--- | :--- |
-| **U-Type** | `lui` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **U-Type** | `auipc` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **Jumps** | `jal` | `test_loop_asm`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **Jumps** | `jalr` | `test_vector_top_rtl` *(even target)*, `test_iss.py` *(even + odd target)* | [x] Partial *(odd target gap)* |
-| **Branches** | `beq` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **Branches** | `bne` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **Branches** | `blt` | `imemory_rv32i`, `x0_and_signed_blt`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **Branches** | `bge` | `test_loop_asm`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **Branches** | `bltu` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **Branches** | `bgeu` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
+| **U-Type** | `lui` | `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
+| **U-Type** | `auipc` | `test_jump`, `test_iss.py` | [x] Yes |
+| **Jumps** | `jal` | `test_loop_asm`, `test_vector_top_rtl`, `test_jump`, `test_iss.py` | [x] Yes |
+| **Jumps** | `jalr` | `test_vector_top_rtl`, `test_jump` *(even + odd target, `rd == rs1`, `imm != 0`)*, `test_iss.py` | [x] Yes |
+| **Branches** | `beq` | `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bne` | `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `blt` | `imemory_rv32i`, `x0_and_signed_blt`, `test_vector_top_rtl`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bge` | `test_loop_asm`, `test_vector_top_rtl`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bltu` | `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bgeu` | `test_branch`, `test_iss.py` | [x] Yes |
 | **Loads** | `lb` | `test_load_store`, `test_iss.py` | [x] Yes |
 | **Loads** | `lh` | `test_load_store`, `test_iss.py` | [x] Yes |
 | **Loads** | `lw` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
@@ -67,29 +70,29 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 | **Stores** | `sb` | `test_load_store`, `test_iss.py` | [x] Yes |
 | **Stores** | `sh` | `test_load_store`, `test_iss.py` | [x] Yes |
 | **Stores** | `sw` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `addi` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `slti` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **I-Type ALU** | `sltiu` | `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `xori` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **I-Type ALU** | `ori` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **I-Type ALU** | `andi` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **I-Type ALU** | `slli` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **I-Type ALU** | `srli` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **I-Type ALU** | `srai` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `add` | `imemory_rv32i`, `test_loop_asm`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `sub` | `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `sll` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `slt` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `sltu` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `xor` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `srl` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `sra` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `or` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **R-Type ALU** | `and` | `test_iss.py` *(unit test only)* | [ ] No (Gap) |
-| **System** | `ecall` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `addi` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `slti` | `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `sltiu` | `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `xori` | `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `ori` | `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `andi` | `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `slli` | `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `srli` | `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `srai` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `add` | `imemory_rv32i`, `test_loop_asm`, `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sub` | `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sll` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `slt` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sltu` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `xor` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `srl` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sra` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `or` | `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `and` | `test_alu`, `test_iss.py` | [x] Yes |
+| **System** | `ecall` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
 | **System** | `ebreak` | `test_iss.py` *(unimplemented guard)* | N/A *(Unimplemented)* |
 | **Memory** | `fence` | `test_iss.py` *(unimplemented guard)* | N/A *(Unimplemented)* |
 
 ### Coverage Summary
 - **Python ISS (`test_iss.py`):** 38 / 38 implemented RV32I instructions verified (plus `NotImplementedError` guards for `ebreak` and `fence`).
-- **RTL Lockstep (`compare_retire.py`):** 18 / 38 implemented RV32I instructions verified via `.mem` programs; 20 instructions (`auipc`, 4 branches, 7 I-type ALU ops, 8 R-type ALU ops) plus odd-target `jalr` bit-0 clearing remain open.
+- **RTL Lockstep (`compare_retire.py`):** 38 / 38 implemented RV32I instructions (including odd-target `jalr` bit-0 clearing and `rd == rs1` corner cases) verified end-to-end via `.mem` regression programs.
