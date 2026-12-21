@@ -516,7 +516,7 @@ def test_test_loop_asm():
     assert log[6]  == RetireEntry(0x18, j_type(-12, 0),         0,  0, 0x0C)
     assert log[43] == RetireEntry(0x0C, b_type(16, 7, 5, 0x5),  0,  0, 0x1C)
     assert log[44] == RetireEntry(0x1C, i_type(10, 0, 0x0, 10), 10, 10, 0x20)
-    assert log[45] == RetireEntry(0x20, 0x00000073,             0,  0, 0x24)
+    assert log[45] == RetireEntry(0x20, 0x00000073,             0,  0, 0x00)
 
 
 def test_loop_sum_and_retire_log():
@@ -547,7 +547,7 @@ def test_loop_sum_and_retire_log():
     assert log[6]  == RetireEntry(0x1C, 0xFE72C8E3,  0,  0, 0x0C)
     assert log[42] == RetireEntry(0x1C, 0xFE72C8E3,  0,  0, 0x20)
     assert log[43] == RetireEntry(0x20, 0x00A00513, 10, 10, 0x24)
-    assert log[44] == RetireEntry(0x24, 0x00000073,  0,  0, 0x28)
+    assert log[44] == RetireEntry(0x24, 0x00000073,  0,  0, 0x00)
 
 
 def test_x0_write_convention_and_signed_blt():
@@ -777,3 +777,247 @@ def test_vector_top_rtl_on_iss():
     # 3. Final retired instruction: `jalr zero, ra, 0` at word 34 (PC = 0x88)
     last = log[-1]
     assert last == RetireEntry(0x88, words[34], 0, 0, 0x00, 0, 0, 0)
+
+# ------------------------------------------------------------------
+# 7. Zicsr Instructions, CSR Map, ECALL Trap & MRET
+# ------------------------------------------------------------------
+from iss import (
+    CSR_SATP,
+    CSR_MSTATUS,
+    CSR_MISA,
+    CSR_MEDELEG,
+    CSR_MIDELEG,
+    CSR_MIE,
+    CSR_MTVEC,
+    CSR_MSCRATCH,
+    CSR_MEPC,
+    CSR_MCAUSE,
+    CSR_PMPCFG0,
+    CSR_PMPADDR0,
+    CSR_MHARTID,
+    MISA_VALUE,
+    ECALL_INSTR,
+    MRET_INSTR,
+)
+
+
+def csr_insn(csr: int, rs1_or_uimm: int, funct3: int, rd: int) -> int:
+    """Encode a Zicsr instruction (opcode 0x73) with an unsigned 12-bit CSR address."""
+    assert 0 <= csr <= 0xFFF
+    assert 0 <= rs1_or_uimm <= 0x1F
+    assert 0 <= funct3 <= 0x7
+    assert 0 <= rd <= 0x1F
+    return (
+        ((csr & 0xFFF) << 20)
+        | ((rs1_or_uimm & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | ((rd & 0x1F) << 7)
+        | 0x73
+    )
+
+
+def test_csrrw_round_trip_and_all_writable_csrs():
+    # 1. Round-trip on mscratch (0x340), including rd == rs1 swap and rs1 == x0 write-zero
+    program = [
+        csr_insn(CSR_MSCRATCH, 1, 0x1, 3),  # 0x00: csrrw x3, mscratch, x1 -> x3=0x00000000, csr=0xCAFEBABE
+        csr_insn(CSR_MSCRATCH, 2, 0x1, 4),  # 0x04: csrrw x4, mscratch, x2 -> x4=0xCAFEBABE, csr=0x12345678
+        csr_insn(CSR_MSCRATCH, 5, 0x1, 5),  # 0x08: csrrw x5, mscratch, x5 -> x5=0x12345678, csr=0xA5A500FF
+        csr_insn(CSR_MSCRATCH, 0, 0x1, 6),  # 0x0C: csrrw x6, mscratch, x0 -> x6=0xA5A500FF, csr=0x00000000
+    ]
+    cpu = ISS(program)
+    cpu.regs[1] = 0xCAFEBABE
+    cpu.regs[2] = 0x12345678
+    cpu.regs[5] = 0xA5A500FF
+
+    assert cpu.step() == RetireEntry(0x00, program[0], 3, 0x00000000, 0x04)
+    assert cpu.csrs[CSR_MSCRATCH] == 0xCAFEBABE
+
+    assert cpu.step() == RetireEntry(0x04, program[1], 4, 0xCAFEBABE, 0x08)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x12345678
+
+    assert cpu.step() == RetireEntry(0x08, program[2], 5, 0x12345678, 0x0C)
+    assert cpu.regs[5] == 0x12345678
+    assert cpu.csrs[CSR_MSCRATCH] == 0xA5A500FF
+
+    assert cpu.step() == RetireEntry(0x0C, program[3], 6, 0xA5A500FF, 0x10)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x00000000
+
+    # 2. Verify all 5 writable real CSRs store distinct values without aliasing
+    writable_pairs = [
+        (CSR_MSTATUS,  0x00001888),
+        (CSR_MTVEC,    0x00000100),
+        (CSR_MSCRATCH, 0xDEADC0DE),
+        (CSR_MEPC,     0x00000204),
+        (CSR_MCAUSE,   0x80000007),
+    ]
+    cpu_all = ISS([0] * 10)
+    for idx, (csr_addr, val) in enumerate(writable_pairs):
+        cpu_all.imem[idx] = csr_insn(csr_addr, 1, 0x1, 0)  # csrrw x0, csr, x1
+        cpu_all.regs[1] = val
+        cpu_all.step()
+    for idx, (csr_addr, val) in enumerate(writable_pairs, start=5):
+        cpu_all.imem[idx] = csr_insn(csr_addr, 0, 0x2, 2)  # csrrs x2, csr, x0
+        ret = cpu_all.step()
+        assert cpu_all.regs[2] == val
+        assert ret.rd_value == val
+
+
+def test_csrrs_and_csrrc_masks_and_rs1_x0_no_write():
+    program = [
+        csr_insn(CSR_MSTATUS, 1, 0x1, 0),  # 0x00: csrrw x0, mstatus, x1 -> mstatus=0x00001800
+        csr_insn(CSR_MSTATUS, 2, 0x2, 3),  # 0x04: csrrs x3, mstatus, x2 -> x3=0x00001800, mstatus=0x00001888
+        csr_insn(CSR_MSTATUS, 4, 0x3, 5),  # 0x08: csrrc x5, mstatus, x4 -> x5=0x00001888, mstatus=0x00000880
+        csr_insn(CSR_MSTATUS, 0, 0x2, 6),  # 0x0C: csrrs x6, mstatus, x0 -> x6=0x00000880, mstatus unchanged
+        csr_insn(CSR_MSTATUS, 0, 0x3, 7),  # 0x10: csrrc x7, mstatus, x0 -> x7=0x00000880, mstatus unchanged
+    ]
+    cpu = ISS(program)
+    cpu.regs[1] = 0x00001800
+    cpu.regs[2] = 0x00000088  # set bits 7 and 3
+    cpu.regs[4] = 0x00001008  # clear bits 12 and 3
+
+    assert cpu.step() == RetireEntry(0x00, program[0], 0, 0x00000000, 0x04)
+    assert cpu.csrs[CSR_MSTATUS] == 0x00001800
+
+    assert cpu.step() == RetireEntry(0x04, program[1], 3, 0x00001800, 0x08)
+    assert cpu.csrs[CSR_MSTATUS] == 0x00001888
+
+    assert cpu.step() == RetireEntry(0x08, program[2], 5, 0x00001888, 0x0C)
+    assert cpu.csrs[CSR_MSTATUS] == 0x00000880
+
+    assert cpu.step() == RetireEntry(0x0C, program[3], 6, 0x00000880, 0x10)
+    assert cpu.csrs[CSR_MSTATUS] == 0x00000880
+
+    assert cpu.step() == RetireEntry(0x10, program[4], 7, 0x00000880, 0x14)
+    assert cpu.csrs[CSR_MSTATUS] == 0x00000880
+
+
+def test_csr_immediate_forms():
+    program = [
+        csr_insn(CSR_MSCRATCH, 0x15, 0x5, 3),  # 0x00: csrrwi x3, mscratch, 0x15 -> x3=0x00, csr=0x15 (0b10101)
+        csr_insn(CSR_MSCRATCH, 0x0A, 0x6, 4),  # 0x04: csrrsi x4, mscratch, 0x0A -> x4=0x15, csr=0x1F (0b11111)
+        csr_insn(CSR_MSCRATCH, 0x13, 0x7, 5),  # 0x08: csrrci x5, mscratch, 0x13 -> x5=0x1F, csr=0x0C (0b01100)
+        csr_insn(CSR_MSCRATCH, 0x00, 0x6, 6),  # 0x0C: csrrsi x6, mscratch, 0    -> x6=0x0C, csr=0x0C (unchanged)
+        csr_insn(CSR_MSCRATCH, 0x00, 0x7, 7),  # 0x10: csrrci x7, mscratch, 0    -> x7=0x0C, csr=0x0C (unchanged)
+        csr_insn(CSR_MSCRATCH, 0x1F, 0x5, 8),  # 0x14: csrrwi x8, mscratch, 0x1F -> zero-extended 0x0000001F
+        csr_insn(CSR_MSCRATCH, 0x00, 0x5, 9),  # 0x18: csrrwi x9, mscratch, 0    -> x9=0x1F, csr=0x00000000
+    ]
+    cpu = ISS(program)
+    # Poison registers matching uimm indices to ensure immediate forms never read regs[rs1]
+    cpu.regs[0x15] = 0xDEADBEEF
+    cpu.regs[0x0A] = 0xCAFEBABE
+    cpu.regs[0x13] = 0xFFFFFFFF
+    cpu.regs[0x1F] = 0x80000000
+
+    assert cpu.step() == RetireEntry(0x00, program[0], 3, 0x00000000, 0x04)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x00000015
+
+    assert cpu.step() == RetireEntry(0x04, program[1], 4, 0x00000015, 0x08)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x0000001F
+
+    assert cpu.step() == RetireEntry(0x08, program[2], 5, 0x0000001F, 0x0C)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x0000000C
+
+    assert cpu.step() == RetireEntry(0x0C, program[3], 6, 0x0000000C, 0x10)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x0000000C
+
+    assert cpu.step() == RetireEntry(0x10, program[4], 7, 0x0000000C, 0x14)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x0000000C
+
+    assert cpu.step() == RetireEntry(0x14, program[5], 8, 0x0000000C, 0x18)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x0000001F  # zero-extended, not sign-extended
+
+    assert cpu.step() == RetireEntry(0x18, program[6], 9, 0x0000001F, 0x1C)
+    assert cpu.csrs[CSR_MSCRATCH] == 0x00000000
+
+
+def test_ecall_then_mret():
+    program = [
+        i_type(0x20, 0, 0x0, 1),               # 0x00: addi   x1, x0, 0x20 (trap handler base)
+        csr_insn(CSR_MTVEC, 1, 0x1, 0),        # 0x04: csrrw  x0, mtvec, x1
+        i_type(42, 0, 0x0, 10),                # 0x08: addi   x10, x0, 42
+        ECALL_INSTR,                           # 0x0C: ecall  -> mepc=0x0C, mcause=11, next_pc=0x20
+        i_type(8, 10, 0x0, 11),                # 0x10: addi   x11, x10, 8  (resumed: 142 + 8 = 150)
+        csr_insn(CSR_MTVEC, 0, 0x5, 0),        # 0x14: csrrwi x0, mtvec, 0 (clear mtvec to halt)
+        ECALL_INSTR,                           # 0x18: ecall  -> mepc=0x18, mcause=11, next_pc=0x00 (halts)
+        i_type(99, 0, 0x0, 20),                # 0x1C: addi   x20, x0, 99  (never executed)
+        # --- Trap handler at mtvec = 0x20 ---
+        csr_insn(CSR_MCAUSE, 0, 0x2, 12),      # 0x20: csrrs  x12, mcause, x0 -> 11
+        csr_insn(CSR_MEPC,   0, 0x2, 13),      # 0x24: csrrs  x13, mepc, x0   -> 0x0C
+        i_type(4, 13, 0x0, 14),                # 0x28: addi   x14, x13, 4     -> 0x10
+        csr_insn(CSR_MEPC,  14, 0x1, 0),       # 0x2C: csrrw  x0, mepc, x14   -> mepc=0x10
+        i_type(100, 10, 0x0, 10),              # 0x30: addi   x10, x10, 100   -> 142
+        MRET_INSTR,                            # 0x34: mret   -> next_pc = mepc = 0x10
+    ]
+    cpu = ISS(program)
+    log = cpu.run()
+
+    assert cpu.halted is True
+    assert len(log) == 13  # 14 words minus the unreached instruction at 0x1C
+
+    assert cpu.regs[10] == 142
+    assert cpu.regs[11] == 150
+    assert cpu.regs[12] == 11
+    assert cpu.regs[13] == 0x0C
+    assert cpu.regs[14] == 0x10
+    assert cpu.regs[20] == 0
+
+    assert log[3]  == RetireEntry(0x0C, ECALL_INSTR, 0, 0, 0x20)
+    assert log[9]  == RetireEntry(0x34, MRET_INSTR,  0, 0, 0x10)
+    assert log[12] == RetireEntry(0x18, ECALL_INSTR, 0, 0, 0x00)
+    assert cpu.csrs[CSR_MEPC]   == 0x18
+    assert cpu.csrs[CSR_MCAUSE] == 11
+    assert cpu.csrs[CSR_MTVEC]  == 0x00
+
+
+@pytest.mark.parametrize(
+    "name, csr_addr",
+    [
+        ("satp",           CSR_SATP),
+        ("medeleg",        CSR_MEDELEG),
+        ("mideleg",        CSR_MIDELEG),
+        ("mie",            CSR_MIE),
+        ("pmpcfg0",        CSR_PMPCFG0),
+        ("pmpaddr0",       CSR_PMPADDR0),
+        ("unlisted_0x999", 0x999),
+        ("unlisted_0xFFF", 0xFFF),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_read_as_zero_and_unlisted_csrs_ignore_writes(name, csr_addr):
+    program = [
+        csr_insn(csr_addr, 1,    0x1, 3),  # csrrw  x3, csr, x1 (0xFFFFFFFF)
+        csr_insn(csr_addr, 1,    0x2, 4),  # csrrs  x4, csr, x1
+        csr_insn(csr_addr, 0x1F, 0x5, 5),  # csrrwi x5, csr, 0x1F
+        csr_insn(csr_addr, 0,    0x2, 6),  # csrrs  x6, csr, x0
+    ]
+    cpu = ISS(program)
+    cpu.regs[1] = 0xFFFFFFFF
+    for reg in (3, 4, 5, 6):
+        cpu.regs[reg] = 0xDEADBEEF  # poison destination before reading zero
+
+    for idx, rd in enumerate((3, 4, 5, 6)):
+        ret = cpu.step()
+        assert cpu.regs[rd] == 0, f"{name} (0x{csr_addr:03X}) did not read as 0 on step {idx}"
+        assert ret == RetireEntry(idx * 4, program[idx], rd, 0, (idx + 1) * 4)
+
+
+def test_read_only_mhartid_and_misa():
+    program = [
+        csr_insn(CSR_MHARTID, 1, 0x1, 3),  # 0x00: csrrw x3, mhartid, x1 -> x3=0, write ignored
+        csr_insn(CSR_MHARTID, 0, 0x2, 4),  # 0x04: csrrs x4, mhartid, x0 -> x4=0
+        csr_insn(CSR_MISA,    1, 0x1, 5),  # 0x08: csrrw x5, misa, x1    -> x5=MISA_VALUE, write ignored
+        csr_insn(CSR_MISA,    1, 0x3, 6),  # 0x0C: csrrc x6, misa, x1    -> x6=MISA_VALUE, clear ignored
+        csr_insn(CSR_MISA,    0, 0x2, 7),  # 0x10: csrrs x7, misa, x0    -> x7=MISA_VALUE
+    ]
+    cpu = ISS(program)
+    cpu.regs[1] = 0xFFFFFFFF
+    cpu.regs[3] = 0xDEADBEEF
+    cpu.regs[4] = 0xDEADBEEF
+
+    assert cpu.step() == RetireEntry(0x00, program[0], 3, 0x00000000, 0x04)
+    assert cpu.step() == RetireEntry(0x04, program[1], 4, 0x00000000, 0x08)
+    assert cpu.step() == RetireEntry(0x08, program[2], 5, MISA_VALUE, 0x0C)
+    assert cpu.step() == RetireEntry(0x0C, program[3], 6, MISA_VALUE, 0x10)
+    assert cpu.step() == RetireEntry(0x10, program[4], 7, MISA_VALUE, 0x14)
+    assert cpu.csrs[CSR_MHARTID] == 0
+    assert cpu.csrs[CSR_MISA] == MISA_VALUE

@@ -12,6 +12,46 @@ from riscv_decode import (
 
 MASK32 = 0xFFFFFFFF
 
+# CSR Addresses (verified against the RISC-V Privileged Architecture Specification)
+CSR_SATP     = 0x180
+CSR_MSTATUS  = 0x300
+CSR_MISA     = 0x301
+CSR_MEDELEG  = 0x302
+CSR_MIDELEG  = 0x303
+CSR_MIE      = 0x304
+CSR_MTVEC    = 0x305
+CSR_MSCRATCH = 0x340
+CSR_MEPC     = 0x341
+CSR_MCAUSE   = 0x342
+CSR_PMPCFG0  = 0x3A0
+CSR_PMPADDR0 = 0x3B0
+CSR_MHARTID  = 0xF14
+
+# RV32I misa: MXL=1 in bits [31:30] (0x40000000) | bit 8 'I' (0x00000100)
+MISA_VALUE = 0x40000100
+
+WRITABLE_CSRS = frozenset({
+    CSR_MSTATUS,
+    CSR_MTVEC,
+    CSR_MSCRATCH,
+    CSR_MEPC,
+    CSR_MCAUSE,
+})
+
+READ_AS_ZERO_CSRS = frozenset({
+    CSR_SATP,
+    CSR_MEDELEG,
+    CSR_MIDELEG,
+    CSR_MIE,
+    CSR_PMPCFG0,
+    CSR_PMPADDR0,
+})
+
+ECALL_INSTR    = 0x00000073
+EBREAK_INSTR   = 0x00100073
+MRET_INSTR     = 0x30200073
+MCAUSE_ECALL_M = 11
+
 
 class RetireEntry(NamedTuple):
     pc: int
@@ -26,13 +66,22 @@ class RetireEntry(NamedTuple):
 
 class ISS:
     # ------------------------------------------------------------------
-    # Layer 1: Architectural State, Memory Helpers & Fetch/Decode
+    # Layer 1: Architectural State, Memory/CSR Helpers & Fetch/Decode
     # ------------------------------------------------------------------
     def __init__(self, imem: list[int], start_pc: int = 0) -> None:
         self.pc: int = start_pc & MASK32
         self.regs: list[int] = [0] * 32  # 32 unsigned 32-bit registers
         self.imem: list[int] = [w & MASK32 for w in imem]
         self.dmem: dict[int, int] = {}   # Byte-addressed data memory: addr -> byte (0..255)
+        self.csrs: dict[int, int] = {
+            CSR_MSTATUS:  0,
+            CSR_MISA:     MISA_VALUE,
+            CSR_MTVEC:    0,
+            CSR_MSCRATCH: 0,
+            CSR_MEPC:     0,
+            CSR_MCAUSE:   0,
+            CSR_MHARTID:  0,
+        }
         self.halted: bool = False
 
         # Per-step store retire tracking
@@ -52,6 +101,16 @@ class ISS:
             0x23: self._exec_store,
             0x73: self._exec_system,
         }
+
+    def _read_csr(self, csr_addr: int) -> int:
+        """Read a 12-bit CSR address; read-as-zero and unlisted CSRs return 0."""
+        return self.csrs.get(csr_addr & 0xFFF, 0) & MASK32
+
+    def _write_csr(self, csr_addr: int, value: int) -> None:
+        """Write to a writable CSR; read-only, read-as-zero, and unlisted CSRs ignore writes."""
+        csr_addr &= 0xFFF
+        if csr_addr in WRITABLE_CSRS:
+            self.csrs[csr_addr] = value & MASK32
 
     def _fetch(self) -> int:
         if self.pc & 0x3:
@@ -256,14 +315,41 @@ class ISS:
         return 0, 0, next_pc
 
     def _exec_system(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
-        next_pc = (self.pc + 4) & MASK32
-        if word == 0x00000073:  # ECALL (imm12=0, rs1=0, funct3=0, rd=0)
-            self.halted = True
-        else:
+        # Privileged instructions (funct3 == 000): ECALL and MRET; EBREAK stays unsupported
+        if dec.funct3 == 0x0:
+            if word == ECALL_INSTR:
+                self.csrs[CSR_MEPC] = self.pc & MASK32
+                self.csrs[CSR_MCAUSE] = MCAUSE_ECALL_M
+                next_pc = self._read_csr(CSR_MTVEC)
+                return 0, 0, next_pc
+            if word == MRET_INSTR:
+                next_pc = self._read_csr(CSR_MEPC)
+                return 0, 0, next_pc
             raise NotImplementedError(
                 f"Unsupported SYSTEM instruction 0x{word:08X} at PC 0x{self.pc:08X}"
             )
-        return 0, 0, next_pc
+
+        # Zicsr instructions (funct3 in 001, 010, 011, 101, 110, 111)
+        if dec.funct3 in (0x1, 0x2, 0x3, 0x5, 0x6, 0x7):
+            next_pc = (self.pc + 4) & MASK32
+            csr_addr = (word >> 20) & 0xFFF
+            old_val = self._read_csr(csr_addr)
+            src = self.regs[dec.rs1] if dec.funct3 in (0x1, 0x2, 0x3) else dec.rs1  # zimm[4:0]
+
+            if dec.funct3 in (0x1, 0x5):          # CSRRW / CSRRWI (always writes CSR)
+                self._write_csr(csr_addr, src)
+            elif dec.funct3 in (0x2, 0x6):        # CSRRS / CSRRSI (writes only if rs1/zimm != 0)
+                if dec.rs1 != 0:
+                    self._write_csr(csr_addr, old_val | src)
+            elif dec.funct3 in (0x3, 0x7):        # CSRRC / CSRRCI (writes only if rs1/zimm != 0)
+                if dec.rs1 != 0:
+                    self._write_csr(csr_addr, old_val & (~src & MASK32))
+
+            return dec.rd, old_val, next_pc
+
+        raise NotImplementedError(
+            f"Unsupported SYSTEM funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{self.pc:08X}"
+        )
 
     # ------------------------------------------------------------------
     # Layer 3: Step Dispatch, State Commit & Retire Log
@@ -296,6 +382,8 @@ class ISS:
             self.regs[retire_rd] = retire_val
 
         self.pc = next_pc
+        if next_pc == 0:
+            self.halted = True
 
         # Architectural 32-bit unsigned & x0 invariants
         assert self.regs[0] == 0 and all(0 <= r <= MASK32 for r in self.regs)
