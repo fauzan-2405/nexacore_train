@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-module tb_csr_alu;
+module tb_csr_alu_rv32i;
 
     localparam integer NUM_VECS  = 19;
     // {csr_en(1), funct3(3), rs1_addr(5), rs1_data(32), csr_rdata(32), exp_we(1), exp_wdata(32)} = 106 bits
@@ -14,7 +14,7 @@ module tb_csr_alu;
     wire        csr_we;
     wire [31:0] csr_wdata;
 
-    csr_alu dut (
+    csr_alu_rv32i dut (
         .csr_en    (csr_en),
         .funct3    (funct3),
         .rs1_addr  (rs1_addr),

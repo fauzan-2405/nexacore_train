@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-module csr_alu (
+module csr_alu_rv32i (
     input  wire        csr_en,     // 1 when instruction is a Zicsr operation
     input  wire [2:0]  funct3,     // instr[14:12]
     input  wire [4:0]  rs1_addr,   // instr[19:15] (rs1 index or 5-bit unsigned zimm)

@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-module csr_file (
+module csr_file_rv32i (
     input  wire        clk,
     input  wire        rst_n,       // active-low synchronous reset
     input  wire [11:0] csr_addr,    // read and write CSR address

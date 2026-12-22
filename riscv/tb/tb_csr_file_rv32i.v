@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-module tb_csr_file;
+module tb_csr_file_rv32i;
 
     localparam [11:0] CSR_SATP     = 12'h180;
     localparam [11:0] CSR_MSTATUS  = 12'h300;
@@ -34,7 +34,7 @@ module tb_csr_file;
     wire [31:0] mtvec_out;
     wire [31:0] mepc_out;
 
-    csr_file dut (
+    csr_file_rv32i dut (
         .clk        (clk),
         .rst_n      (rst_n),
         .csr_addr   (csr_addr),
