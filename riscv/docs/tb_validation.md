@@ -173,3 +173,44 @@ Control unit test finished: 54 cases checked, 2 errors.
   - **`test_branch`:** Fails at **Retired Row 25 (`PC = 0x68`, `0020c463`: `blt x1, x2, +8`)** on Case 5 (`"blt taken (-1 < 1 signed)"`, `x1 = 0xFFFFFFFF`, `x2 = 0x00000001`). Unsigned comparison evaluates `0xFFFFFFFF < 1` as false, logging `next_pc = 0x0000006C` instead of `0x00000070` and executing the fall-through marker `addi x3, x0, 5`.
   - **`x0_and_signed_blt`:** Also fails at **Retired Row 4 (`PC = 0x0C`, `blt x5, x6, +8` with `-1` vs. `1`)**, falling through to `0x10` instead of branching to `0x14`.
 - **Why `imemory_rv32i` and `test_vector_top_rtl` still pass:** Both execute `blt` exclusively on non-negative operands (`1..11` in `imemory_rv32i`, and `0..2325` vs. `71` in `division` / `remainder` of `test_vector_top_rtl`), where MSB = `0` and signed `<` agrees with unsigned `<`[cite: 2, 4, 5].
+
+
+---
+
+## 5. CSR Unit-Testbench Fault-Injection Validation (`tb_csr_file` & `tb_csr_alu`)
+
+This section records module-level fault-injection tests on `csr_file` and `csr_alu` (`csr_alu_rv32i`) using their table-driven unit testbenches (`tb_csr_file.v`, 48 vectors; `tb_csr_alu.v`, 19 vectors, with `csr_wdata` checked only when `expected_we === 1'b1`).
+
+### CSR Fault-Injection Summary Table
+
+| # | RTL Mutation | Target Testbench | Failing Row(s) | Mismatch Count & First Failure |
+| :---: | :--- | :--- | :--- | :--- |
+| **1** | `csr_file`: make `misa` (`0x301`) a writable `reg` resetting to `0x40000100` | **`tb_csr_file`** | Row `22` (`4a`) | **`1` mismatch** — Row `22`: `csr_rdata` logs `0xffffffff` instead of `0x40000100` |
+| **2** | `csr_file`: swap synchronous `else if` priority so `csr_we` precedes `trap_en` | **`tb_csr_file`** | Rows `45` (`9b`), `46` (`9c`), `47` (`9d`) | **`7` mismatches** — first at Row `45`: `csr_rdata` and `mepc_out` log `0xbad0bad0` instead of `0x00000140` |
+| **3** | `csr_alu`: swap `\|` and `& ~` between Set (`010`/`110`) and Clear (`011`/`111`) | **`tb_csr_alu`** | Rows `5`, `8`, `10`, `11`, `13` *(plus Row `7` if `& src` / `\| ~src`)* | **`5` mismatches** *(or `6` with `& src` / `\| ~src`)* — first at Row `5`: `csr_wdata` logs `0x00001800` instead of `0x00001888` |
+
+---
+
+### Detailed CSR Mutation Analysis
+
+#### 1. `csr_file`: `misa` Implemented as a Writable Register Resetting to `0x40000100`
+- **Failing vector:** **Row `22` (`4a. Write to misa ignored; reads 0x40000100`)** (`1` mismatch across 48 vectors).
+- **Behavior:** Post-reset **Row `5` (`1f`)** and the pre-clock read on **Row `22`** still read `0x40000100` from reset. On Row `22`'s rising clock edge (`csr_we = 1`, `csr_wdata = 32'hFFFF_FFFF`), the mutated `misa` register latches `0xFFFFFFFF` and fails the post-clock check (`got 0xffffffff, expected 0x40000100`).
+- **Why Row `43` (`8f`) still passes:** **Row `38` (`8a`)** asserts a mid-run reset (`rst_n = 0`), restoring the mutated `misa` register to `0x40000100` prior to Row `43`.
+
+#### 2. `csr_file`: `csr_we` Evaluated Before `trap_en`
+- **Failing vectors:** **Rows `45`–`47` (`9b`, `9c`, `9d`)** (`7` mismatches across 48 vectors).
+- **Behavior:** Rows `0`–`44` pass (including **Row `38` / `8a`**, where `!rst_n` still overrides both `csr_we` and `trap_en`). When `trap_en` and `csr_we` assert together on Rows `45`–`47`, `csr_we` takes the `else if` branch first—committing `0xBAD0BAD0` to the addressed CSR and blocking `trap_en` from updating `mepc` and `mcause`:
+  - **Row `45` (`9b`, `csr_addr = mepc`):** `csr_rdata` and `mepc_out` log `0xbad0bad0` instead of `0x00000140` (`2` mismatches; `mcause` also fails to latch `11`, staying `0`).
+  - **Row `46` (`9c`, `csr_addr = mcause`):** `pre_csr_rdata` logs `0x00000000` instead of `0x0000000b` (cascaded from Row `45`), `csr_rdata` logs `0xbad0bad0` instead of `0x0000000b`, and `mepc_out` stays `0xbad0bad0` instead of `0x00000144` (`3` mismatches).
+  - **Row `47` (`9d`, `csr_addr = mscratch`):** `csr_rdata` logs `0xbad0bad0` instead of `0x5555aaaa`, and `mepc_out` stays `0xbad0bad0` instead of `0x00000148` (`2` mismatches).
+- **Why unit testing matters here:** In the single-cycle core, `ECALL` (`trap_en = 1`, `csr_we = 0`) and Zicsr instructions (`trap_en = 0`) are mutually exclusive, so full-core `.mem` programs do not drive `trap_en && csr_we` simultaneously; `tb_csr_file` directly guards this priority rule.
+
+#### 3. `csr_alu`: Swap Set (`|`) and Clear (`& ~`) Operations
+- **Full operator swap (`csr_rdata & ~src` on Set, `csr_rdata | src` on Clear):** Fails **5 rows** across 19 vectors—all on `csr_wdata`:
+  - **Row `5` (`CSRRS`):** `0x00001800 & ~0x00000088` -> logs `0x00001800`, expected `0x00001888`.
+  - **Row `8` (`CSRRSI`):** `0x00000015 & ~0x0000000A` -> logs `0x00000015`, expected `0x0000001f`.
+  - **Row `10` (`CSRRC`):** `0x00001888 | 0x00001008` -> logs `0x00001888`, expected `0x00000880`.
+  - **Row `11` (`CSRRC` asymmetric mask):** `0xF0F0AA55 | 0x00FF00FF` -> logs `0xf0ffaaff`, expected `0xf000aa00`.
+  - **Row `13` (`CSRRCI`):** `0x0000001F | 0x00000013` -> logs `0x0000001f`, expected `0x0000000c`.
+- **Passing Set/Clear vectors:** Suppressed-write rows (`6`, `9`, `12`, `14`) and disabled/non-CSR guard rows (`15`–`18`) have `expected_we = 0`, so `check_row` skips `csr_wdata` don't-cares. **Row `7` (`CSRRS` with `rs1 != x0` and `rs1_data = 0`)** passes under `& ~src` because `old & ~0` equals `old | 0` (`0x00001888`). *(Swapping `&` and `|` without moving `~`—giving `csr_rdata & src` on Set and `csr_rdata | ~src` on Clear—also zeroes `csr_wdata` on Row `7` for `6` total mismatches.)*
