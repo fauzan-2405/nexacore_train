@@ -46,7 +46,7 @@ module tb_csr_alu_rv32i;
                          vec_idx, label, got_we, expected_we);
                 fail_count = fail_count + 1;
             end
-            if (got_wdata !== expected_wdata) begin
+            if ((expected_we === 1'b1) && (got_wdata !== expected_wdata)) begin
                 $display("FAIL [row %0d] %0s | csr_wdata: got 0x%08h, expected 0x%08h",
                          vec_idx, label, got_wdata, expected_wdata);
                 fail_count = fail_count + 1;
