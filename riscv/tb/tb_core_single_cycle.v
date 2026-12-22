@@ -8,8 +8,6 @@ module tb_core_single_cycle #(
     parameter integer MAX_CYCLES     = 2000
 );
 
-    localparam [31:0] INSTR_ECALL = 32'h0000_0073;
-
     reg         clk;
     reg         rst_n;
 
@@ -88,7 +86,7 @@ module tb_core_single_cycle #(
 
                 cycles = cycles + 1;
 
-                if ((retire_instr === INSTR_ECALL) || (retire_next_pc === 32'h0000_0000)) begin
+                if (retire_next_pc === 32'h0000_0000) begin
                     stopped = 1'b1;
                 end
             end

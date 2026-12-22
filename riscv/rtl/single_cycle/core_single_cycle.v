@@ -1,8 +1,8 @@
 // -----------------------------------------------------------------------------
 // Module: core_single_cycle
-// Description: Top-level RV32I single-cycle processor core wiring all common
-//   datapath, memory, and control blocks together with an 8-field retire trace
-//   port matching Python ISS `RetireEntry`.
+// Description: Top-level RV32I + Zicsr/Trap single-cycle processor core wiring
+//   all common datapath, CSR, memory, and control blocks together with an
+//   8-field retire trace port matching Python ISS `RetireEntry`.
 // -----------------------------------------------------------------------------
 
 module core_single_cycle #(
@@ -40,6 +40,7 @@ module core_single_cycle #(
     wire [4:0]  id_rs1;
     wire [4:0]  id_rs2;
     wire        id_instr30;
+    wire [11:0] id_funct12;
 
     wire [2:0]  imm_sel;
     wire [1:0]  alu_a_sel;
@@ -50,10 +51,19 @@ module core_single_cycle #(
     wire        mem_write;
     wire        branch_en;
     wire        jump;
+    wire        csr_en;
+    wire        trap_en;
+    wire        mret;
 
     wire [31:0] rs1_data;
     wire [31:0] rs2_data;
     wire [31:0] id_imm;
+
+    wire [31:0] csr_rdata;
+    wire        csr_we;
+    wire [31:0] csr_wdata;
+    wire [31:0] mtvec_out;
+    wire [31:0] mepc_out;
 
     wire [31:0] ex_alu_a;
     wire [31:0] ex_alu_b;
@@ -84,10 +94,14 @@ module core_single_cycle #(
     assign id_rs1     = id_instr[19:15];
     assign id_rs2     = id_instr[24:20];
     assign id_instr30 = id_instr[30];
+    assign id_funct12 = id_instr[31:20];
 
     assign jump_target = {ex_alu_out[31:1], 1'b0};
-    assign pc_sel      = taken | jump;
-    assign pc_next     = pc_sel ? jump_target : pc_4_add;
+    assign pc_sel      = jump | taken;
+    assign pc_next     = trap_en ? mtvec_out   :
+                         mret    ? mepc_out    :
+                         pc_sel  ? jump_target :
+                                   pc_4_add;
 
     // -------------------------------------------------------------------------
     // IF Stage: Program Counter, PC+4 Adder & Instruction Memory
@@ -116,12 +130,13 @@ module core_single_cycle #(
     );
 
     // -------------------------------------------------------------------------
-    // ID Stage: Control Unit, Register File & Immediate Generator
+    // ID Stage: Control Unit, Register File, Immediate Gen & CSR Subsystem
     // -------------------------------------------------------------------------
     ctrl_unit_rv32i u_ctrl (
         .opcode    (id_opcode),
         .funct3    (id_funct3),
         .instr30   (id_instr30),
+        .funct12   (id_funct12),
         .imm_sel   (imm_sel),
         .alu_a_sel (alu_a_sel),
         .alu_b_sel (alu_b_sel),
@@ -130,7 +145,10 @@ module core_single_cycle #(
         .reg_write (reg_write),
         .mem_write (mem_write),
         .branch_en (branch_en),
-        .jump      (jump)
+        .jump      (jump),
+        .csr_en    (csr_en),
+        .trap_en   (trap_en),
+        .mret      (mret)
     );
 
     reg_file_rv32i u_reg_file (
@@ -148,6 +166,30 @@ module core_single_cycle #(
         .instr   (id_instr),
         .imm_sel (imm_sel),
         .imm     (id_imm)
+    );
+
+    csr_file u_csr_file (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .csr_addr   (id_instr[31:20]),
+        .csr_rdata  (csr_rdata),
+        .csr_we     (csr_we),
+        .csr_wdata  (csr_wdata),
+        .trap_en    (trap_en),
+        .trap_pc    (if_pc),
+        .trap_cause (32'd11),
+        .mtvec_out  (mtvec_out),
+        .mepc_out   (mepc_out)
+    );
+
+    csr_alu u_csr_alu (
+        .csr_en    (csr_en),
+        .funct3    (id_funct3),
+        .rs1_addr  (id_rs1),
+        .rs1_data  (rs1_data),
+        .csr_rdata (csr_rdata),
+        .csr_we    (csr_we),
+        .csr_wdata (csr_wdata)
     );
 
     // -------------------------------------------------------------------------
@@ -214,13 +256,13 @@ module core_single_cycle #(
     );
 
     // -------------------------------------------------------------------------
-    // WB Stage: Writeback Mux
+    // WB Stage: Writeback Mux (wb_sel = 2'b11 routes old csr_rdata to rd)
     // -------------------------------------------------------------------------
     mux4to1_32bit u_wb_mux (
         .W   (ex_alu_out),
         .X   (load_out),
         .Y   (pc_4_add),
-        .Z   (zero_const),
+        .Z   (csr_rdata),
         .sel (wb_sel),
         .D   (wb_data)
     );
