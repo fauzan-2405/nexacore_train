@@ -153,7 +153,7 @@ module core_single_cycle #(
 
     reg_file_rv32i u_reg_file (
         .clk      (clk),
-        .we       (reg_write),
+        .we       (reg_write & rst_n),
         .rs1_addr (id_rs1),
         .rs2_addr (id_rs2),
         .rd_addr  (id_rd),
@@ -241,7 +241,7 @@ module core_single_cycle #(
         .ADDR_BITS (DMEM_ADDR_BITS)
     ) u_dmem (
         .clk        (clk),
-        .we         (mem_write),
+        .we         (mem_write & rst_n),
         .be         (st_be),
         .dmem_addr  (ex_alu_out),
         .dmem_wdata (st_wdata),
