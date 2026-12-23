@@ -24,7 +24,7 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 | `instr` | 32-bit | Raw 32-bit instruction word fetched from `imem`. |
 | `rd` | 5-bit | Architectural destination register index (`0` if the instruction does not write a register or targets `x0`). |
 | `rd_value` | 32-bit | Value committed to `rd` (`0x00000000` whenever `rd == 0`). |
-| `next_pc` | 32-bit | Architectural PC of the next instruction to execute (`pc + 4` or branch/jump target). |
+| `next_pc` | 32-bit | Architectural PC of the next instruction to execute (`pc + 4`, branch/jump target, `mtvec`, or `mepc`). |
 | `mem_we` | 1-bit | Store commit flag: `1` for retiring store instructions (`sb`, `sh`, `sw`), `0` for all other instructions. |
 | `mem_addr` | 32-bit | Full 32-bit byte address (`rs1 + imm_s`) when `mem_we == 1`; `0x00000000` otherwise. |
 | `mem_data` | 32-bit | Architectural store value (`rs2 & mask`) when `mem_we == 1`; `0x00000000` otherwise. |
@@ -38,7 +38,7 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
    - `sw`: `rs2 & 0xFFFFFFFF`.
 3. **Loads report no memory fields:** Load instructions (`lb`, `lh`, `lw`, `lbu`, `lhu`) report their architectural side effect strictly through `rd` and `rd_value`. On all loads (and all non-store instructions), `mem_we = 0`, `mem_addr = 0x00000000`, and `mem_data = 0x00000000`.
 
-## RV32I Instruction Verification Coverage
+## RV32I & Zicsr Instruction Verification Coverage
 
 **RTL `.mem` Programs:**
 - `imemory_rv32i` — Loop sum (`1..10`) using forward/backward `blt`
@@ -49,10 +49,12 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 - `test_alu` — All 41 `ALU_CASES` corner vectors across all 10 R-type and 9 I-type ALU operations
 - `test_branch` — All 12 `BRANCH_CASES` taken/not-taken vectors across all 6 conditional branches
 - `test_jump` — `auipc` (`+/-` offsets), negative `lui`, `jal` (`rd != x0`), and `jalr` corners (odd target `& ~1`, `rd == rs1`, non-zero offset)
+- `test_csr_ops` — All 6 Zicsr instructions across writable, read-only (`mhartid`, `misa`), read-as-zero (`satp`), and unlisted (`0x999`) CSRs, including `rs1 = x0` no-write and `uimm = 0` / `0x1F` corners
+- `test_csr_trap` — `ecall` trap entry (`mepc <= pc`, `mcause <= 11`, `next_pc = mtvec`), handler CSR read/update, `mret` return (`next_pc = mepc`), and `mtvec = 0` halt
 
 | Category | Instruction | Verified By (Tests) | RTL Lockstep |
 | :--- | :--- | :--- | :--- |
-| **U-Type** | `lui` | `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
+| **U-Type** | `lui` | `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_csr_ops`, `test_iss.py` | [x] Yes |
 | **U-Type** | `auipc` | `test_jump`, `test_iss.py` | [x] Yes |
 | **Jumps** | `jal` | `test_loop_asm`, `test_vector_top_rtl`, `test_jump`, `test_iss.py` | [x] Yes |
 | **Jumps** | `jalr` | `test_vector_top_rtl`, `test_jump` *(even + odd target, `rd == rs1`, `imm != 0`)*, `test_iss.py` | [x] Yes |
@@ -70,7 +72,7 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 | **Stores** | `sb` | `test_load_store`, `test_iss.py` | [x] Yes |
 | **Stores** | `sh` | `test_load_store`, `test_iss.py` | [x] Yes |
 | **Stores** | `sw` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `addi` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `addi` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_csr_ops`, `test_csr_trap`, `test_iss.py` | [x] Yes |
 | **I-Type ALU** | `slti` | `test_alu`, `test_iss.py` | [x] Yes |
 | **I-Type ALU** | `sltiu` | `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
 | **I-Type ALU** | `xori` | `test_alu`, `test_iss.py` | [x] Yes |
@@ -89,10 +91,28 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 | **R-Type ALU** | `sra` | `test_alu`, `test_iss.py` | [x] Yes |
 | **R-Type ALU** | `or` | `test_alu`, `test_iss.py` | [x] Yes |
 | **R-Type ALU** | `and` | `test_alu`, `test_iss.py` | [x] Yes |
-| **System** | `ecall` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
-| **System** | `ebreak` | `test_iss.py` *(unimplemented guard)* | N/A *(Unimplemented)* |
-| **Memory** | `fence` | `test_iss.py` *(unimplemented guard)* | N/A *(Unimplemented)* |
+| **Zicsr** | `csrrw` | `test_csr_ops`, `test_csr_trap`, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrs` | `test_csr_ops`, `test_csr_trap`, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrc` | `test_csr_ops`, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrwi` | `test_csr_ops`, `test_csr_trap`, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrsi` | `test_csr_ops`, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrci` | `test_csr_ops`, `test_iss.py` | [x] Yes |
+| **System** | `ecall` | `test_csr_trap` *(trap to `mtvec`)*, `test_csr_ops`, `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
+| **System** | `mret` | `test_csr_trap`, `test_iss.py` | [x] Yes |
+| **System** | `ebreak` | `test_iss.py` *(unimplemented guard)*, `tb_ctrl_unit_rv32i.v` *(NOP)* | N/A *(Unimplemented)* |
+| **Memory** | `fence` | `test_iss.py` *(unimplemented guard)*, `tb_ctrl_unit_rv32i.v` *(NOP)* | N/A *(Unimplemented)* |
+
+### Verified Corner Cases
+- **Register `x0` Invariant:** Writes targeting `x0` discard data and retire `rd = 0`, `rd_value = 0x00000000` (`x0_and_signed_blt`, `test_load_store`, `test_csr_ops`).
+- **ALU Boundaries:** 32-bit unsigned wraparound, signed overflow (`0x7FFFFFFF + 1`, `0x80000000 - 1`), `imm[10]` (`instr[30] = 1`) on `addi`, `sra`/`srai` sign-bit fill, and upper shift-amount bit masking (`test_alu`).
+- **Branch Comparisons:** Signed vs. unsigned ordering across `0xFFFFFFFF` (`-1`) and `0x00000001`, plus taken and not-taken paths for all 6 branch types (`x0_and_signed_blt`, `test_branch`).
+- **Jumps & Upper Immediates:** Odd-target `jalr` LSB clearing (`(rs1 + imm) & ~1`), `jalr` with `rd == rs1` and non-zero offset, and negative `auipc`/`lui` immediates at non-zero PC (`test_jump`).
+- **Sub-Word Memory Access:** Little-endian byte/halfword lane alignment, partial word overwrites (`sh`/`sb`), masked `mem_data` reporting in retire logs, and `lb`/`lh` sign extension vs. `lbu`/`lhu` zero extension (`test_load_store`).
+- **CSR Write Suppression (`rs1 = x0`):** `csrrs` and `csrrc` with `rs1 = x0` perform pure reads without modifying the target CSR, while `csrrw` with `rs1 = x0` still writes `0` (`test_csr_ops`).
+- **CSR Immediate Boundaries (`uimm = 0` and `0x1F`):** `csrrsi`/`csrrci` with `uimm = 0` suppress writes (whereas `csrrwi` with `uimm = 0` clears the CSR), and `uimm = 0x1F` zero-extends to `0x0000001F` without reading `regs[rs1]` or sign-extending (`test_csr_ops`).
+- **Read-Only, Read-as-Zero & Unlisted CSRs:** Writes/sets/clears to read-only CSRs (`mhartid = 0`, `misa = 0x40000100`), read-as-zero CSRs (`satp` at `0x180`), and unlisted CSR addresses (`0x999`) are ignored and return their fixed values (`test_csr_ops`).
+- **Trap Entry & Return:** `ecall` latches `mepc = pc` and `mcause = 11` and redirects `next_pc` to `mtvec` (entering a handler when `mtvec != 0` and halting when `mtvec == 0`), and `mret` resumes execution at `mepc` (`test_csr_trap`).
 
 ### Coverage Summary
-- **Python ISS (`test_iss.py`):** 38 / 38 implemented RV32I instructions verified (plus `NotImplementedError` guards for `ebreak` and `fence`).
-- **RTL Lockstep (`compare_retire.py`):** 38 / 38 implemented RV32I instructions (including odd-target `jalr` bit-0 clearing and `rd == rs1` corner cases) verified end-to-end via `.mem` regression programs.
+- **Python ISS (`test_iss.py`):** 45 / 45 implemented instructions verified (`38` RV32I base + `6` Zicsr + `mret`, plus `NotImplementedError` guards for `ebreak` and `fence`).
+- **RTL Lockstep (`compare_retire.py`):** 45 / 45 implemented instructions (including odd-target `jalr` `& ~1`, `rd == rs1`, CSR `rs1 = x0` no-write, `uimm = 0` / `0x1F`, read-as-zero `satp`, unlisted `0x999`, and `ecall`/`mret` trap round-trip) verified end-to-end across 10 `.mem` regression programs.
