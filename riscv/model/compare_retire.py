@@ -13,7 +13,6 @@ from pathlib import Path
 
 from iss import ISS, RetireEntry
 
-ECALL_INSTR = 0x00000073
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MEM = REPO_ROOT / "tb" / "imemory_rv32i.mem"
 DEFAULT_RTL_LOG = REPO_ROOT / "sw" / "rtl_retire.log"
@@ -61,7 +60,7 @@ def run_iss_trace(
     for _ in range(max_steps):
         entry = cpu.step()
         log.append(entry)
-        if cpu.halted or (entry.instr == ECALL_INSTR) or (entry.next_pc == 0):
+        if cpu.halted or entry.next_pc == 0:
             break
     else:
         raise RuntimeError(
@@ -110,8 +109,10 @@ def compare_logs(
             return False, messages
 
         if idx >= len(iss_log):
+            rtl_parsed = parse_rtl_line(rtl_raw_lines[idx])
+            rtl_disp = format_entry(rtl_parsed) if rtl_parsed else rtl_raw_lines[idx].strip()
             messages.append(f"Mismatch at line {line_no} (ISS halted earlier than RTL):")
-            messages.append(f"  RTL: {format_entry(parse_rtl_line(rtl_raw_lines[idx])) if parse_rtl_line(rtl_raw_lines[idx]) else rtl_raw_lines[idx].strip()}")
+            messages.append(f"  RTL: {rtl_disp}")
             messages.append("  ISS: <EOF>")
             return False, messages
 
@@ -128,26 +129,11 @@ def compare_logs(
             messages.append(f"  ISS: {iss_str}")
             return False, messages
 
-        is_ecall_row = (rtl_entry.instr == ECALL_INSTR) and (iss_entry.instr == ECALL_INSTR)
-        bad_fields: list[str] = []
-
-        for field in FIELD_NAMES:
-            rtl_val = getattr(rtl_entry, field)
-            iss_val = getattr(iss_entry, field)
-            if rtl_val != iss_val:
-                if is_ecall_row and field == "next_pc":
-                    messages.append(
-                        f"NOTE: Line {line_no} (ecall): RTL and ISS disagree on next_pc "
-                        f"(RTL=0x{rtl_val:08x}, ISS=0x{iss_val:08x}) -- ignored."
-                    )
-                else:
-                    bad_fields.append(field)
-
-        if is_ecall_row and (rtl_entry.next_pc == iss_entry.next_pc):
-            messages.append(
-                f"NOTE: Line {line_no} (ecall): RTL and ISS agree on next_pc "
-                f"(0x{rtl_entry.next_pc:08x})."
-            )
+        bad_fields = [
+            field
+            for field in FIELD_NAMES
+            if getattr(rtl_entry, field) != getattr(iss_entry, field)
+        ]
 
         if bad_fields:
             fields_joined = ", ".join(bad_fields)
