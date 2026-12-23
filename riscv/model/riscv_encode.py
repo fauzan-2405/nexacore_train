@@ -76,3 +76,21 @@ def j_type(imm: int, rd: int, opcode: int = 0x6F) -> int:
         | ((rd & 0x1F) << 7)
         | (opcode & 0x7F)
     )
+
+def csr_insn(csr: int, rs1_or_uimm: int, funct3: int, rd: int, opcode: int = 0x73) -> int:
+    """Encodes a 32-bit Zicsr instruction word with an unsigned 12-bit CSR address."""
+    if not (0 <= csr <= 0xFFF):
+        raise ValueError(f"CSR address out of 12-bit unsigned range [0, 0xFFF]: 0x{csr:X}")
+    if not (0 <= rs1_or_uimm <= 0x1F):
+        raise ValueError(f"rs1/uimm out of 5-bit unsigned range [0, 31]: {rs1_or_uimm}")
+    if not (0 <= funct3 <= 0x7):
+        raise ValueError(f"funct3 out of 3-bit range [0, 7]: {funct3}")
+    if not (0 <= rd <= 0x1F):
+        raise ValueError(f"rd out of 5-bit range [0, 31]: {rd}")
+    return (
+        ((csr & 0xFFF) << 20)
+        | ((rs1_or_uimm & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | ((rd & 0x1F) << 7)
+        | (opcode & 0x7F)
+    )

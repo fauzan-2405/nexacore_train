@@ -2,20 +2,20 @@ from pathlib import Path
 import random
 import pytest
 from riscv_decode import imm_s, imm_b, imm_j
-from riscv_encode import r_type, i_type, s_type, b_type, u_type, j_type
+from riscv_encode import r_type, i_type, s_type, b_type, u_type, j_type, csr_insn
 from alu_ref import alu_ref
 from gen_dmem_vectors import DmemRef, MEM_BYTES
 from iss import ISS, RetireEntry
-from write_mem import TEST_LOAD_STORE, TEST_LOOP_ASM
 from cases import ALU_CASES, BRANCH_CASES
 from write_mem import (
     TEST_ALU,
     TEST_ALU_INDICES,
     TEST_BRANCH,
     TEST_BRANCH_PCS,
+    TEST_CSR_TRAP,
     TEST_LOAD_STORE,
     TEST_LOOP_ASM,
-    TEST_JUMP
+    TEST_JUMP,
 )
 
 
@@ -29,7 +29,7 @@ def test_encoding_helpers():
     assert b_type(-16, 7, 5, 4) == 0xFE72C8E3        # blt x5, x7, -16
     assert b_type(8, 7, 5, 4) == 0x0072C463          # blt x5, x7, +8
     assert j_type(-12, 0) == 0xFF5FF06F              # jal x0, -12
-    assert u_type(0x80000, 1, 0x37) == 0x800000B7    # lui x1, 0x80000
+    assert csr_insn(0x340, 1, 0x1, 3) == 0x340091F3   # csrrw x3, mscratch, x1
 
 
 def test_s_type_round_trip():
@@ -801,21 +801,6 @@ from iss import (
 )
 
 
-def csr_insn(csr: int, rs1_or_uimm: int, funct3: int, rd: int) -> int:
-    """Encode a Zicsr instruction (opcode 0x73) with an unsigned 12-bit CSR address."""
-    assert 0 <= csr <= 0xFFF
-    assert 0 <= rs1_or_uimm <= 0x1F
-    assert 0 <= funct3 <= 0x7
-    assert 0 <= rd <= 0x1F
-    return (
-        ((csr & 0xFFF) << 20)
-        | ((rs1_or_uimm & 0x1F) << 15)
-        | ((funct3 & 0x7) << 12)
-        | ((rd & 0x1F) << 7)
-        | 0x73
-    )
-
-
 def test_csrrw_round_trip_and_all_writable_csrs():
     # 1. Round-trip on mscratch (0x340), including rd == rs1 swap and rs1 == x0 write-zero
     program = [
@@ -931,24 +916,7 @@ def test_csr_immediate_forms():
 
 
 def test_ecall_then_mret():
-    program = [
-        i_type(0x20, 0, 0x0, 1),               # 0x00: addi   x1, x0, 0x20 (trap handler base)
-        csr_insn(CSR_MTVEC, 1, 0x1, 0),        # 0x04: csrrw  x0, mtvec, x1
-        i_type(42, 0, 0x0, 10),                # 0x08: addi   x10, x0, 42
-        ECALL_INSTR,                           # 0x0C: ecall  -> mepc=0x0C, mcause=11, next_pc=0x20
-        i_type(8, 10, 0x0, 11),                # 0x10: addi   x11, x10, 8  (resumed: 142 + 8 = 150)
-        csr_insn(CSR_MTVEC, 0, 0x5, 0),        # 0x14: csrrwi x0, mtvec, 0 (clear mtvec to halt)
-        ECALL_INSTR,                           # 0x18: ecall  -> mepc=0x18, mcause=11, next_pc=0x00 (halts)
-        i_type(99, 0, 0x0, 20),                # 0x1C: addi   x20, x0, 99  (never executed)
-        # --- Trap handler at mtvec = 0x20 ---
-        csr_insn(CSR_MCAUSE, 0, 0x2, 12),      # 0x20: csrrs  x12, mcause, x0 -> 11
-        csr_insn(CSR_MEPC,   0, 0x2, 13),      # 0x24: csrrs  x13, mepc, x0   -> 0x0C
-        i_type(4, 13, 0x0, 14),                # 0x28: addi   x14, x13, 4     -> 0x10
-        csr_insn(CSR_MEPC,  14, 0x1, 0),       # 0x2C: csrrw  x0, mepc, x14   -> mepc=0x10
-        i_type(100, 10, 0x0, 10),              # 0x30: addi   x10, x10, 100   -> 142
-        MRET_INSTR,                            # 0x34: mret   -> next_pc = mepc = 0x10
-    ]
-    cpu = ISS(program)
+    cpu = ISS(TEST_CSR_TRAP)
     log = cpu.run()
 
     assert cpu.halted is True

@@ -19,8 +19,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from cases import ALU_CASES, BRANCH_CASES
+from iss import CSR_MCAUSE, CSR_MEPC, CSR_MTVEC, ECALL_INSTR, MRET_INSTR
 from riscv_decode import sign_extend
-from riscv_encode import b_type, i_type, j_type, r_type, s_type, u_type
+from riscv_encode import b_type, csr_insn, i_type, j_type, r_type, s_type, u_type
 
 MASK32 = 0xFFFFFFFF
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -182,6 +183,24 @@ TEST_JUMP: list[int] = [
     0x00000073,                                            # 0x40: ecall
 ]
 
+TEST_CSR_TRAP: list[int] = [
+    i_type(0x20, 0, 0x0, 1),               # 0x00: addi   x1, x0, 0x20 (trap handler base)
+    csr_insn(CSR_MTVEC, 1, 0x1, 0),        # 0x04: csrrw  x0, mtvec, x1
+    i_type(42, 0, 0x0, 10),                # 0x08: addi   x10, x0, 42
+    ECALL_INSTR,                           # 0x0C: ecall  -> mepc=0x0C, mcause=11, next_pc=0x20
+    i_type(8, 10, 0x0, 11),                # 0x10: addi   x11, x10, 8  (resumed: 142 + 8 = 150)
+    csr_insn(CSR_MTVEC, 0, 0x5, 0),        # 0x14: csrrwi x0, mtvec, 0 (clear mtvec to halt)
+    ECALL_INSTR,                           # 0x18: ecall  -> mepc=0x18, mcause=11, next_pc=0x00 (halts)
+    i_type(99, 0, 0x0, 20),                # 0x1C: addi   x20, x0, 99  (never executed)
+    # --- Trap handler at mtvec = 0x20 ---
+    csr_insn(CSR_MCAUSE, 0, 0x2, 12),      # 0x20: csrrs  x12, mcause, x0 -> 11
+    csr_insn(CSR_MEPC,   0, 0x2, 13),      # 0x24: csrrs  x13, mepc, x0   -> 0x0C
+    i_type(4, 13, 0x0, 14),                # 0x28: addi   x14, x13, 4     -> 0x10
+    csr_insn(CSR_MEPC,  14, 0x1, 0),       # 0x2C: csrrw  x0, mepc, x14   -> mepc=0x10
+    i_type(100, 10, 0x0, 10),              # 0x30: addi   x10, x10, 100   -> 142
+    MRET_INSTR,                            # 0x34: mret   -> next_pc = mepc = 0x10
+]
+
 # TEST_ALU_CASES: list[int] = build_alu_cases_program()
 # TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
 
@@ -192,6 +211,7 @@ PROGRAMS: dict[str, list[int]] = {
     "test_alu": TEST_ALU,
     "test_branch": TEST_BRANCH,
     "test_jump": TEST_JUMP,
+    "test_csr_trap": TEST_CSR_TRAP,
 }
 
 
