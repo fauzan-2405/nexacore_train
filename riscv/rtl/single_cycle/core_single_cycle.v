@@ -168,7 +168,7 @@ module core_single_cycle #(
         .imm     (id_imm)
     );
 
-    csr_file u_csr_file (
+    csr_file_rv32i u_csr_file (
         .clk        (clk),
         .rst_n      (rst_n),
         .csr_addr   (id_instr[31:20]),
@@ -182,7 +182,7 @@ module core_single_cycle #(
         .mepc_out   (mepc_out)
     );
 
-    csr_alu u_csr_alu (
+    csr_alu_rv32i u_csr_alu (
         .csr_en    (csr_en),
         .funct3    (id_funct3),
         .rs1_addr  (id_rs1),
