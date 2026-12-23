@@ -12,6 +12,7 @@ from write_mem import (
     TEST_ALU_INDICES,
     TEST_BRANCH,
     TEST_BRANCH_PCS,
+    TEST_CSR_OPS,
     TEST_CSR_TRAP,
     TEST_LOAD_STORE,
     TEST_LOOP_ASM,
@@ -989,3 +990,62 @@ def test_read_only_mhartid_and_misa():
     assert cpu.step() == RetireEntry(0x10, program[4], 7, MISA_VALUE, 0x14)
     assert cpu.csrs[CSR_MHARTID] == 0
     assert cpu.csrs[CSR_MISA] == MISA_VALUE
+
+def test_csr_ops_program_on_iss():
+    """End-to-end bootable Zicsr program shared with RTL via write_mem.py."""
+    cpu = ISS(TEST_CSR_OPS)
+    log = cpu.run()
+
+    assert cpu.halted is True
+    assert len(log) == 64
+    assert cpu.regs[0] == 0
+
+    # Part A: CSRRW round-trip, rd == rs1 swap, and rs1 == x0 write-zero
+    assert cpu.regs[3]  == 0x00000000
+    assert cpu.regs[4]  == 0xCAFEBABE
+    assert cpu.regs[5]  == 0x12345678
+    assert cpu.regs[6]  == 0xA5A500FF
+
+    # Part B: CSRRS / CSRRC masks and rs1 == x0 no-write
+    assert cpu.regs[7]  == 0x00001800
+    assert cpu.regs[8]  == 0x00001888
+    assert cpu.regs[9]  == 0x00000880
+    assert cpu.regs[10] == 0x00000880
+
+    # Part C: Immediate forms (uimm = 0x15, 0x0A, 0x13, 0, and 0x1F zero-extension)
+    assert cpu.regs[11] == 0x00000000
+    assert cpu.regs[12] == 0x00000015
+    assert cpu.regs[13] == 0x0000001F
+    assert cpu.regs[14] == 0x0000000C
+    assert cpu.regs[15] == 0x0000000C
+    assert cpu.regs[16] == 0x0000000C
+    assert cpu.regs[17] == 0x0000001F
+    assert cpu.regs[18] == 0x00000000
+    assert cpu.regs[19] == 0x1234567F
+
+    # Part D: All 5 writable CSRs read back distinct values without aliasing
+    assert cpu.regs[2]  == 0x00000880  # mstatus
+    assert cpu.regs[20] == 0x00000100  # mtvec (cleared back to 0 by csrrwi)
+    assert cpu.regs[21] == 0x12345660  # mscratch
+    assert cpu.regs[22] == 0x00000204  # mepc (before final ecall)
+    assert cpu.regs[23] == 0x80000007  # mcause (before final ecall)
+
+    # Part E: Read-only mhartid (0) and misa (0x40000100)
+    assert cpu.regs[24] == 0x00000000
+    assert cpu.regs[25] == 0x00000000
+    assert cpu.regs[26] == MISA_VALUE
+    assert cpu.regs[27] == MISA_VALUE
+    assert cpu.regs[28] == MISA_VALUE
+
+    # Part F: Read-as-zero satp (0x180) and unlisted CSR (0x999)
+    assert cpu.regs[29] == 0x00000000
+    assert cpu.regs[30] == 0x00000000
+    assert cpu.regs[31] == 0x00000000
+
+    # Final CSR state after terminating ecall at PC = 0xFC
+    assert cpu.csrs[CSR_MSTATUS]  == 0x00000880
+    assert cpu.csrs[CSR_MTVEC]    == 0x00000000
+    assert cpu.csrs[CSR_MSCRATCH] == 0x12345660
+    assert cpu.csrs[CSR_MEPC]     == 0x000000FC
+    assert cpu.csrs[CSR_MCAUSE]   == 11
+    assert log[-1] == RetireEntry(0xFC, ECALL_INSTR, 0, 0, 0x00)

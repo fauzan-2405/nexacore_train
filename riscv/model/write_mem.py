@@ -22,6 +22,18 @@ from cases import ALU_CASES, BRANCH_CASES
 from iss import CSR_MCAUSE, CSR_MEPC, CSR_MTVEC, ECALL_INSTR, MRET_INSTR
 from riscv_decode import sign_extend
 from riscv_encode import b_type, csr_insn, i_type, j_type, r_type, s_type, u_type
+from iss import (
+    CSR_MCAUSE,
+    CSR_MEPC,
+    CSR_MHARTID,
+    CSR_MISA,
+    CSR_MSCRATCH,
+    CSR_MSTATUS,
+    CSR_MTVEC,
+    CSR_SATP,
+    ECALL_INSTR,
+    MRET_INSTR,
+)
 
 MASK32 = 0xFFFFFFFF
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -201,6 +213,78 @@ TEST_CSR_TRAP: list[int] = [
     MRET_INSTR,                            # 0x34: mret   -> next_pc = mepc = 0x10
 ]
 
+TEST_CSR_OPS: list[int] = [
+    # --- Part A: CSRRW round-trip on mscratch (rd == rs1 swap & rs1 == x0 write-zero) ---
+    *li32(1, 0xCAFEBABE),                       # 0x00..0x04: x1 = 0xCAFEBABE
+    *li32(2, 0x12345678),                       # 0x08..0x0C: x2 = 0x12345678
+    *li32(5, 0xA5A500FF),                       # 0x10..0x14: x5 = 0xA5A500FF
+    csr_insn(CSR_MSCRATCH, 1, 0x1, 3),          # 0x18: csrrw  x3, mscratch, x1 -> x3=0x00000000, csr=0xCAFEBABE
+    csr_insn(CSR_MSCRATCH, 2, 0x1, 4),          # 0x1C: csrrw  x4, mscratch, x2 -> x4=0xCAFEBABE, csr=0x12345678
+    csr_insn(CSR_MSCRATCH, 5, 0x1, 5),          # 0x20: csrrw  x5, mscratch, x5 -> x5=0x12345678, csr=0xA5A500FF
+    csr_insn(CSR_MSCRATCH, 0, 0x1, 6),          # 0x24: csrrw  x6, mscratch, x0 -> x6=0xA5A500FF, csr=0x00000000
+
+    # --- Part B: CSRRS & CSRRC masks on mstatus + rs1 = x0 (no write) ---
+    *li32(1, 0x00001800),                       # 0x28..0x2C: x1 = 0x00001800
+    *li32(2, 0x00000088),                       # 0x30:       x2 = 0x00000088 (set bits 7, 3)
+    csr_insn(CSR_MSTATUS, 1, 0x1, 0),           # 0x34: csrrw  x0, mstatus, x1  -> mstatus=0x00001800
+    csr_insn(CSR_MSTATUS, 2, 0x2, 7),           # 0x38: csrrs  x7, mstatus, x2  -> x7=0x00001800, mstatus=0x00001888
+    *li32(2, 0x00001008),                       # 0x3C..0x40: x2 = 0x00001008 (clear bits 12, 3)
+    csr_insn(CSR_MSTATUS, 2, 0x3, 8),           # 0x44: csrrc  x8, mstatus, x2  -> x8=0x00001888, mstatus=0x00000880
+    csr_insn(CSR_MSTATUS, 0, 0x2, 9),           # 0x48: csrrs  x9, mstatus, x0  -> x9=0x00000880, mstatus unchanged
+    csr_insn(CSR_MSTATUS, 0, 0x3, 10),          # 0x4C: csrrc  x10, mstatus, x0 -> x10=0x00000880, mstatus unchanged
+
+    # --- Part C: Immediate forms (CSRRWI, CSRRSI, CSRRCI), including uimm = 0 and 0x1F ---
+    # Seed x19, x21, x31 (x10 is already 0x00000880) so GPRs at uimm indices hold non-zero data
+    *li32(21, 0xDEADBEEF),                      # 0x50..0x54: seed x21 (uimm 0x15)
+    *li32(19, 0xFFFFFFFF),                      # 0x58:       seed x19 (uimm 0x13)
+    *li32(31, 0x80000000),                      # 0x5C:       seed x31 (uimm 0x1F)
+    csr_insn(CSR_MSCRATCH, 0x15, 0x5, 11),      # 0x60: csrrwi x11, mscratch, 0x15 -> x11=0x00000000, csr=0x00000015
+    csr_insn(CSR_MSCRATCH, 0x0A, 0x6, 12),      # 0x64: csrrsi x12, mscratch, 0x0A -> x12=0x00000015, csr=0x0000001F
+    csr_insn(CSR_MSCRATCH, 0x13, 0x7, 13),      # 0x68: csrrci x13, mscratch, 0x13 -> x13=0x0000001F, csr=0x0000000C
+    csr_insn(CSR_MSCRATCH, 0x00, 0x6, 14),      # 0x6C: csrrsi x14, mscratch, 0    -> x14=0x0000000C, csr=0x0000000C (no write)
+    csr_insn(CSR_MSCRATCH, 0x00, 0x7, 15),      # 0x70: csrrci x15, mscratch, 0    -> x15=0x0000000C, csr=0x0000000C (no write)
+    csr_insn(CSR_MSCRATCH, 0x1F, 0x5, 16),      # 0x74: csrrwi x16, mscratch, 0x1F -> x16=0x0000000C, csr=0x0000001F (zero-ext)
+    csr_insn(CSR_MSCRATCH, 0x00, 0x5, 17),      # 0x78: csrrwi x17, mscratch, 0    -> x17=0x0000001F, csr=0x00000000 (writes 0)
+    *li32(1, 0x12345660),                       # 0x7C..0x80: x1 = 0x12345660 (upper bits non-zero)
+    csr_insn(CSR_MSCRATCH, 1,    0x1, 18),      # 0x84: csrrw  x18, mscratch, x1   -> x18=0x00000000, csr=0x12345660
+    csr_insn(CSR_MSCRATCH, 0x1F, 0x6, 0),       # 0x88: csrrsi x0,  mscratch, 0x1F -> csr=0x1234567F (zero-ext set)
+    csr_insn(CSR_MSCRATCH, 0x1F, 0x7, 19),      # 0x8C: csrrci x19, mscratch, 0x1F -> x19=0x1234567F, csr=0x12345660 (zero-ext clear)
+
+    # --- Part D: Non-aliasing across all 5 writable CSRs (restoring mtvec = 0 for final ecall) ---
+    *li32(1, 0x00000100),                       # 0x90:       x1 = 0x00000100
+    csr_insn(CSR_MTVEC,    1, 0x1, 0),          # 0x94: csrrw  x0, mtvec, x1    -> mtvec=0x00000100
+    *li32(1, 0x00000204),                       # 0x98:       x1 = 0x00000204
+    csr_insn(CSR_MEPC,     1, 0x1, 0),          # 0x9C: csrrw  x0, mepc, x1     -> mepc=0x00000204
+    *li32(1, 0x80000007),                       # 0xA0..0xA4: x1 = 0x80000007
+    csr_insn(CSR_MCAUSE,   1, 0x1, 0),          # 0xA8: csrrw  x0, mcause, x1   -> mcause=0x80000007
+    csr_insn(CSR_MSTATUS,  0, 0x2, 2),          # 0xAC: csrrs  x2,  mstatus, x0 -> x2=0x00000880
+    csr_insn(CSR_MTVEC,    0, 0x5, 20),         # 0xB0: csrrwi x20, mtvec, 0    -> x20=0x00000100, mtvec=0
+    csr_insn(CSR_MSCRATCH, 0, 0x2, 21),         # 0xB4: csrrs  x21, mscratch, x0-> x21=0x12345660
+    csr_insn(CSR_MEPC,     0, 0x2, 22),         # 0xB8: csrrs  x22, mepc, x0    -> x22=0x00000204
+    csr_insn(CSR_MCAUSE,   0, 0x2, 23),         # 0xBC: csrrs  x23, mcause, x0  -> x23=0x80000007
+
+    # --- Part E: Read-only mhartid (0xF14) and misa (0x301) ---
+    *li32(1, 0xFFFFFFFF),                       # 0xC0: x1 = 0xFFFFFFFF
+    *li32(24, 0x777),                           # 0xC4: seed x24 non-zero before reading mhartid
+    *li32(25, 0x777),                           # 0xC8: seed x25 non-zero before reading mhartid
+    csr_insn(CSR_MHARTID,  1, 0x1, 24),         # 0xCC: csrrw  x24, mhartid, x1 -> x24=0x00000000, write ignored
+    csr_insn(CSR_MHARTID,  0, 0x2, 25),         # 0xD0: csrrs  x25, mhartid, x0 -> x25=0x00000000
+    csr_insn(CSR_MISA,     1, 0x1, 26),         # 0xD4: csrrw  x26, misa, x1    -> x26=0x40000100, write ignored
+    csr_insn(CSR_MISA,     1, 0x3, 27),         # 0xD8: csrrc  x27, misa, x1    -> x27=0x40000100, clear ignored
+    csr_insn(CSR_MISA,     0, 0x2, 28),         # 0xDC: csrrs  x28, misa, x0    -> x28=0x40000100
+
+    # --- Part F: Read-as-zero CSR (satp = 0x180) and unlisted address (0x999) ---
+    *li32(29, 0x777),                           # 0xE0: seed x29 non-zero
+    *li32(30, 0x777),                           # 0xE4: seed x30 non-zero
+    csr_insn(CSR_SATP,     1,    0x1, 29),      # 0xE8: csrrw  x29, satp, x1    -> x29=0x00000000, write ignored
+    csr_insn(CSR_SATP,     0x1F, 0x6, 0),       # 0xEC: csrrsi x0,  satp, 0x1F  -> set ignored
+    csr_insn(CSR_SATP,     0,    0x2, 30),      # 0xF0: csrrs  x30, satp, x0    -> x30=0x00000000 (reads back 0)
+    csr_insn(0x999,        1,    0x1, 0),       # 0xF4: csrrw  x0,  0x999, x1   -> write ignored
+    csr_insn(0x999,        0,    0x2, 31),      # 0xF8: csrrs  x31, 0x999, x0   -> x31=0x00000000 (overwrites 0x80000000)
+
+    ECALL_INSTR,                                # 0xFC: ecall -> mtvec == 0 -> next_pc = 0 (halts)
+]
+
 # TEST_ALU_CASES: list[int] = build_alu_cases_program()
 # TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
 
@@ -212,6 +296,7 @@ PROGRAMS: dict[str, list[int]] = {
     "test_branch": TEST_BRANCH,
     "test_jump": TEST_JUMP,
     "test_csr_trap": TEST_CSR_TRAP,
+    "test_csr_ops": TEST_CSR_OPS,
 }
 
 
