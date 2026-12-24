@@ -8,6 +8,7 @@ from gen_dmem_vectors import DmemRef, MEM_BYTES
 from iss import ISS, RetireEntry
 from cases import ALU_CASES, BRANCH_CASES
 from write_mem import (
+    RESET_FIRST_INSTR,
     TEST_ALU,
     TEST_ALU_INDICES,
     TEST_BRANCH,
@@ -1049,3 +1050,13 @@ def test_csr_ops_program_on_iss():
     assert cpu.csrs[CSR_MEPC]     == 0x000000FC
     assert cpu.csrs[CSR_MCAUSE]   == 11
     assert log[-1] == RetireEntry(0xFC, ECALL_INSTR, 0, 0, 0x00)
+
+def test_reset_first_instr_on_iss():
+    cpu = ISS(RESET_FIRST_INSTR)
+    log = cpu.run()
+
+    assert cpu.halted is True
+    assert len(log) == 2
+    assert cpu.regs[5] == 1
+    assert log[0] == RetireEntry(0x00, 0x00128293, 5, 1, 0x04)
+    assert log[1] == RetireEntry(0x04, 0x00000073, 0, 0, 0x00)

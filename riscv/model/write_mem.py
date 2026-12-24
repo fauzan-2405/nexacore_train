@@ -285,6 +285,11 @@ TEST_CSR_OPS: list[int] = [
     ECALL_INSTR,                                # 0xFC: ecall -> mtvec == 0 -> next_pc = 0 (halts)
 ]
 
+RESET_FIRST_INSTR: list[int] = [
+    i_type(1, 5, 0, 5),           # 0x00: addi x5, x5, 1 (0x00128293)
+    ECALL_INSTR,                  # 0x04: ecall          (0x00000073)
+]
+
 # TEST_ALU_CASES: list[int] = build_alu_cases_program()
 # TEST_BRANCH_CASES: list[int] = build_branch_cases_program()
 
@@ -297,6 +302,7 @@ PROGRAMS: dict[str, list[int]] = {
     "test_jump": TEST_JUMP,
     "test_csr_trap": TEST_CSR_TRAP,
     "test_csr_ops": TEST_CSR_OPS,
+    "reset_first_instr": RESET_FIRST_INSTR,
 }
 
 
