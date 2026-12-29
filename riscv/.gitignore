@@ -1,8 +1,9 @@
-cd C:\Users\fauza\Documents\work\nexacore_train\nexacore_train\riscv
-
-@'
 # Cloned third-party test repository
 sw/riscv-tests/
+
+# Batch regression scratch directory and temporary program image
+sim/
+prog.mem
 
 # Compiled RISC-V binaries and disassembly dumps
 *.elf
@@ -29,4 +30,3 @@ __pycache__/
 *.ip_user_files/
 *.runs/
 *.sim/
-'@ | Set-Content -Path .gitignore -Encoding utf8
