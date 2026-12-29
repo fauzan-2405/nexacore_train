@@ -10,15 +10,16 @@ Follows the 7-step batch flow from a scratch working directory (default: sim/):
   7. Report  : print summary table (Test, ISS, RTL, Retire, Compare) and exit non-zero on any non-PASS.
 
 Usage (from riscv/):
-    python scripts/run_rv32ui.py
-    python scripts/run_rv32ui.py --include-custom
     python scripts/run_rv32ui.py --iss-only
+    python scripts/run_rv32ui.py --vivado-bin "C:/Xilinx/2025.1/Vivado/bin" --tests simple add
+    python scripts/run_rv32ui.py --vivado-bin "C:/Xilinx/2025.1/Vivado/bin" --include-custom
     python scripts/run_rv32ui.py --vivado-bin "C:/Xilinx/2025.1/Vivado/bin"
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -226,14 +227,10 @@ def compile_and_elaborate_rtl(work_dir: Path, xvlog_exe: str, xelab_exe: str) ->
     print(f"[Vivado] xvlog -sv ({len(src_args)} files) in {work_dir} ...")
     subprocess.run([xvlog_exe, "-sv", *src_args], cwd=work_dir, check=True)
 
-    print(f"[Vivado] xelab tb_core_single_cycle -s {SNAPSHOT_NAME} -debug off ...")
-    subprocess.run(
-        [xelab_exe, "tb_core_single_cycle", "-s", SNAPSHOT_NAME, "-debug", "off"],
-        cwd=work_dir,
-        check=True,
+    print(
+        f"[Vivado] xelab tb_core_single_cycle -s {SNAPSHOT_NAME} "
+        "-debug off --relax -timescale 1ns/1ps ..."
     )
-    
-    print(f"[Vivado] xelab tb_core_single_cycle -s {SNAPSHOT_NAME} -debug off -timescale 1ns/1ps ...")
     subprocess.run(
         [
             xelab_exe,
@@ -242,6 +239,7 @@ def compile_and_elaborate_rtl(work_dir: Path, xvlog_exe: str, xelab_exe: str) ->
             SNAPSHOT_NAME,
             "-debug",
             "off",
+            "--relax",
             "-timescale",
             "1ns/1ps",
         ],
@@ -274,6 +272,28 @@ def parse_xsim_result(stdout: str, expect_tohost: bool) -> str:
     return "UNKNOWN"
 
 
+def build_xsim_command(
+    xsim_exe: str,
+    trace_rel: str,
+    tohost_addr: int | None,
+) -> list[str] | str:
+    """Build xsim invocation, quoting KEY=VALUE plusargs for Windows .BAT wrappers."""
+    plusargs = [f"TRACE={trace_rel}"]
+    if tohost_addr is not None:
+        plusargs.append(f"TOHOST={tohost_addr:x}")
+
+    if os.name == "nt" and xsim_exe.lower().endswith((".bat", ".cmd")):
+        # Windows cmd.exe treats unquoted '=' as an argument delimiter inside .BAT wrappers
+        base = subprocess.list2cmdline([xsim_exe, SNAPSHOT_NAME, "-runall"])
+        pa_str = " ".join(f'-testplusarg "{pa}"' for pa in plusargs)
+        return f"{base} {pa_str}"
+
+    cmd: list[str] = [xsim_exe, SNAPSHOT_NAME, "-runall"]
+    for pa in plusargs:
+        cmd.extend(["-testplusarg", pa])
+    return cmd
+
+
 def run_rtl_xsim(
     work_dir: Path,
     xsim_exe: str,
@@ -288,10 +308,7 @@ def run_rtl_xsim(
     if trace_path.exists():
         trace_path.unlink()
 
-    cmd = [xsim_exe, SNAPSHOT_NAME, "-runall", "-testplusarg", f"TRACE={trace_rel}"]
-    if tohost_addr is not None:
-        cmd.extend(["-testplusarg", f"TOHOST={tohost_addr:x}"])
-
+    cmd = build_xsim_command(xsim_exe, trace_rel, tohost_addr)
     proc = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
     combined_out = f"{proc.stdout}\n{proc.stderr}"
     if proc.returncode != 0:
@@ -435,8 +452,8 @@ def main() -> int:
     parser.add_argument(
         "--max-steps",
         type=int,
-        default=5000,
-        help="Maximum instructions per test in ISS (default: 5000)",
+        default=10000,
+        help="Maximum instructions per test in ISS (default: 10000)",
     )
     args = parser.parse_args()
 
