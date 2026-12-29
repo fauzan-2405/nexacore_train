@@ -1,11 +1,10 @@
 `timescale 1ns / 1ps
 
 module tb_core_single_cycle #(
-    parameter         INIT_FILE      = "imemory_rv32i.mem",
-    parameter         TRACE_FILE     = "C:/Users/fauza/Documents/work/nexacore_train/nexacore_train/riscv/sw/rtl_retire.log",
-    parameter integer IMEM_ADDR_BITS = 10,
-    parameter integer DMEM_ADDR_BITS = 10,
-    parameter [31:0]  TOHOST         = 32'h0000_01C0,
+    parameter         INIT_FILE      = "prog.mem",
+    parameter         DMEM_INIT_FILE = "prog.mem",
+    parameter integer IMEM_ADDR_BITS = 12,
+    parameter integer DMEM_ADDR_BITS = 12,
     parameter integer MAX_CYCLES     = 5000
 );
 
@@ -21,6 +20,9 @@ module tb_core_single_cycle #(
     wire [31:0] retire_mem_addr;
     wire [31:0] retire_mem_data;
 
+    reg  [31:0]      tohost_addr;
+    reg  [8*128-1:0] trace_path;
+
     integer     trace_fd;
     integer     cycles;
     reg         stopped;
@@ -29,6 +31,7 @@ module tb_core_single_cycle #(
 
     core_single_cycle #(
         .INIT_FILE      (INIT_FILE),
+        .DMEM_INIT_FILE (DMEM_INIT_FILE),
         .IMEM_ADDR_BITS (IMEM_ADDR_BITS),
         .DMEM_ADDR_BITS (DMEM_ADDR_BITS),
         .RESET_PC       (32'h0000_0000)
@@ -50,9 +53,12 @@ module tb_core_single_cycle #(
     always #5 clk = ~clk;
 
     initial begin
-        trace_fd = $fopen(TRACE_FILE, "w");
+        if (!$value$plusargs("TOHOST=%h", tohost_addr)) tohost_addr = 32'h0;
+        if (!$value$plusargs("TRACE=%s",  trace_path))  trace_path  = "rtl_retire.log";
+
+        trace_fd = $fopen(trace_path, "w");
         if (trace_fd == 0) begin
-            $display("FATAL: Could not open trace output file '%0s' (ensure parent folder exists).", TRACE_FILE);
+            $display("FATAL: Could not open trace output file '%0s' (ensure parent folder exists).", trace_path);
             $finish;
         end
 
@@ -91,9 +97,9 @@ module tb_core_single_cycle #(
 
                 cycles = cycles + 1;
 
-                if ((TOHOST != 32'h0000_0000) &&
+                if ((tohost_addr != 32'h0000_0000) &&
                     (retire_mem_we === 1'b1) &&
-                    (retire_mem_addr === TOHOST)) begin
+                    (retire_mem_addr === tohost_addr)) begin
                     tohost_hit  = 1'b1;
                     tohost_data = retire_mem_data;
                     stopped     = 1'b1;
@@ -112,15 +118,15 @@ module tb_core_single_cycle #(
             $error("Core did not halt within MAX_CYCLES=%0d (last PC=0x%08h).", MAX_CYCLES, retire_pc);
         end else if (tohost_hit) begin
             if (tohost_data === 32'd1) begin
-                $display("PASS: '%0s' retired %0d instructions (tohost 0x%08h = 0x%08h).",
-                         INIT_FILE, cycles, TOHOST, tohost_data);
+                $display("PASS: retired %0d instructions (tohost 0x%08h = 0x%08h) -> '%0s'.",
+                         cycles, tohost_addr, tohost_data, trace_path);
             end else begin
-                $display("FAIL (test %0d): '%0s' retired %0d instructions (tohost 0x%08h = 0x%08h).",
-                         (tohost_data >> 1), INIT_FILE, cycles, TOHOST, tohost_data);
+                $display("FAIL (test %0d): retired %0d instructions (tohost 0x%08h = 0x%08h) -> '%0s'.",
+                         (tohost_data >> 1), cycles, tohost_addr, tohost_data, trace_path);
             end
         end else begin
-            $display("Single-cycle core finished '%0s': %0d instructions retired to '%0s'.",
-                     INIT_FILE, cycles, TRACE_FILE);
+            $display("Single-cycle core finished: %0d instructions retired -> '%0s'.",
+                     cycles, trace_path);
         end
 
         $finish;

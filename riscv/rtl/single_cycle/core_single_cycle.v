@@ -6,9 +6,10 @@
 // -----------------------------------------------------------------------------
 
 module core_single_cycle #(
-    parameter         INIT_FILE      = "imemory_rv32i.mem",
-    parameter integer IMEM_ADDR_BITS = 10,
-    parameter integer DMEM_ADDR_BITS = 10,
+    parameter         INIT_FILE      = "prog.mem",
+    parameter         DMEM_INIT_FILE = "prog.mem",
+    parameter integer IMEM_ADDR_BITS = 12,
+    parameter integer DMEM_ADDR_BITS = 12,
     parameter [31:0]  RESET_PC       = 32'h0000_0000
 ) (
     input  wire        clk,
@@ -239,7 +240,7 @@ module core_single_cycle #(
 
     dmem_rv32i #(
         .ADDR_BITS (DMEM_ADDR_BITS),
-        .INIT_FILE (INIT_FILE)
+        .INIT_FILE (DMEM_INIT_FILE)
     ) u_dmem (
         .clk        (clk),
         .we         (mem_write & rst_n),
