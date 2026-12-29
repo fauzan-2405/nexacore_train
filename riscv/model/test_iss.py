@@ -387,11 +387,12 @@ def test_load_sign_and_zero_extension_table(name, funct3, addr, expected):
 )
 def test_misaligned_memory_raises_value_error(name, word, addr):
     cpu = ISS([word])
+    dmem_before = dict(cpu.dmem)
     cpu.regs[1] = 0x100
     cpu.regs[2] = 0xCAFEBABE
     with pytest.raises(ValueError, match=f"0x{addr:08X}"):
         cpu.step()
-    assert cpu.dmem == {}  # Misaligned store must not partially mutate memory
+    assert cpu.dmem == dmem_before  # Misaligned store must not partially mutate memory
 
 def test_iss_matches_dmem_ref():
     """Stateful cross-check of ISS vs. DmemRef across random aligned stores and loads."""
@@ -477,8 +478,10 @@ UNIMPLEMENTED_CASES = [
     i_type(0x400 | 1, 1, 0x1, 3),
     # I-type SRLI/SRAI with invalid funct7=0x01
     i_type(0x020 | 1, 1, 0x5, 3),
-    # Top-level unsupported opcode: FENCE (opcode 0x0F)
-    0x0000000F,
+    # Unsupported MISC-MEM funct3=001: FENCE.I (opcode 0x0F, funct3=1)
+    0x0000100F,
+    # Top-level unsupported opcode: AMO (opcode 0x2F)
+    0x0000002F,
     # Unsupported LOAD funct3=3 (LD in RV64I, invalid in RV32I)
     i_type(0, 1, 0x3, 2, opcode=0x03),
     # Unsupported STORE funct3=3 (SD in RV64I, invalid in RV32I)
@@ -1060,3 +1063,37 @@ def test_reset_first_instr_on_iss():
     assert cpu.regs[5] == 1
     assert log[0] == RetireEntry(0x00, 0x00128293, 5, 1, 0x04)
     assert log[1] == RetireEntry(0x04, 0x00000073, 0, 0, 0x00)
+
+def test_fence_nop_and_dmem_preload():
+    image = [
+        0x0FF0000F,  # 0x00: fence iorw, iorw -> NOP
+        0x12345678,  # 0x04: data word preloaded into dmem[0x04..0x07]
+    ]
+    cpu = ISS(image)
+
+    # Verify little-endian preload: word 1 (0x12345678) at byte address 4*1 = 0x04
+    assert cpu.dmem[4] == 0x78
+    assert cpu.dmem[5] == 0x56
+    assert cpu.dmem[6] == 0x34
+    assert cpu.dmem[7] == 0x12
+    assert cpu._read_mem(0x04, 4) == 0x12345678
+
+    # Verify fence retires as a NOP and advances PC to 0x04
+    ret = cpu.step()
+    assert ret == RetireEntry(0x00, 0x0FF0000F, 0, 0, 0x04, 0, 0, 0)
+
+
+def test_simple_mem_on_iss():
+    mem_path = Path(__file__).resolve().parent.parent / "tb" / "simple.mem"
+    words = _load_hex_mem(mem_path)
+
+    cpu = ISS(words)
+    assert cpu._read_mem(0x1C0, 4) == 0  # tohost preloaded to 0 from image
+
+    log = cpu.run(tohost=0x1C0)
+
+    assert cpu.halted is True
+    assert len(log) == 84
+    assert cpu.regs[3] == 1
+    assert log[-1] == RetireEntry(0x3C, 0x1C302023, 0, 0, 0x40, 1, 0x1C0, 1)
+    assert cpu._read_mem(0x1C0, 4) == 1

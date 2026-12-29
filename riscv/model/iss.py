@@ -1,3 +1,4 @@
+from __future__ import annotations
 from typing import Callable, NamedTuple
 from riscv_decode import (
     DecodedInstruction,
@@ -73,6 +74,8 @@ class ISS:
         self.regs: list[int] = [0] * 32  # 32 unsigned 32-bit registers
         self.imem: list[int] = [w & MASK32 for w in imem]
         self.dmem: dict[int, int] = {}   # Byte-addressed data memory: addr -> byte (0..255)
+        for i, word in enumerate(self.imem):
+            self._write_mem(4 * i, 4, word)
         self.csrs: dict[int, int] = {
             CSR_MSTATUS:  0,
             CSR_MISA:     MISA_VALUE,
@@ -99,6 +102,7 @@ class ISS:
             0x63: self._exec_branch,
             0x03: self._exec_load,
             0x23: self._exec_store,
+            0x0F: self._exec_fence,
             0x73: self._exec_system,
         }
 
@@ -314,6 +318,13 @@ class ISS:
         self._step_mem_data = store_data
         return 0, 0, next_pc
 
+    def _exec_fence(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
+        if dec.funct3 != 0x0:
+            raise NotImplementedError(
+                f"Unsupported MISC-MEM funct3=0x{dec.funct3:X} in word 0x{word:08X} at PC 0x{self.pc:08X}"
+            )
+        return 0, 0, (self.pc + 4) & MASK32
+    
     def _exec_system(self, word: int, dec: DecodedInstruction) -> tuple[int, int, int]:
         # Privileged instructions (funct3 == 000): ECALL and MRET; EBREAK stays unsupported
         if dec.funct3 == 0x0:
@@ -400,12 +411,17 @@ class ISS:
             self._step_mem_data,
         )
 
-    def run(self, max_steps: int = 1000) -> list[RetireEntry]:
+    def run(self, max_steps: int = 1000, tohost: int | None = None) -> list[RetireEntry]:
+        tohost_addr = (tohost & MASK32) if tohost is not None else None
         log: list[RetireEntry] = []
         for _ in range(max_steps):
             if self.halted:
                 break
-            log.append(self.step())
+            entry = self.step()
+            log.append(entry)
+            if tohost_addr is not None and entry.mem_we == 1 and entry.mem_addr == tohost_addr:
+                self.halted = True
+                break
         else:
             if not self.halted:
                 raise RuntimeError(
