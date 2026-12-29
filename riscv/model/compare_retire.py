@@ -57,7 +57,7 @@ def load_hex_mem(path: Path, min_words: int = 0) -> list[int]:
 
 def run_iss_trace(
     mem_path: Path,
-    imem_addr_bits: int = 10,
+    imem_addr_bits: int = 12,
     start_pc: int = 0,
     max_steps: int = 5000,
     tohost: int | None = None,
@@ -187,8 +187,8 @@ def main() -> int:
     parser.add_argument(
         "--imem-addr-bits",
         type=int,
-        default=10,
-        help="IMEM ADDR_BITS parameter matching core_single_cycle (default: 10)",
+        default=12,
+        help="IMEM ADDR_BITS parameter matching core_single_cycle (default: 12)",
     )
     parser.add_argument(
         "--max-steps",
