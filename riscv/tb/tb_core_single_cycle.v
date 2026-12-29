@@ -5,7 +5,8 @@ module tb_core_single_cycle #(
     parameter         TRACE_FILE     = "C:/Users/fauza/Documents/work/nexacore_train/nexacore_train/riscv/sw/rtl_retire.log",
     parameter integer IMEM_ADDR_BITS = 10,
     parameter integer DMEM_ADDR_BITS = 10,
-    parameter integer MAX_CYCLES     = 2000
+    parameter [31:0]  TOHOST         = 32'h0000_01C0,
+    parameter integer MAX_CYCLES     = 5000
 );
 
     reg         clk;
@@ -20,9 +21,11 @@ module tb_core_single_cycle #(
     wire [31:0] retire_mem_addr;
     wire [31:0] retire_mem_data;
 
-    integer trace_fd;
-    integer cycles;
-    reg     stopped;
+    integer     trace_fd;
+    integer     cycles;
+    reg         stopped;
+    reg         tohost_hit;
+    reg  [31:0] tohost_data;
 
     core_single_cycle #(
         .INIT_FILE      (INIT_FILE),
@@ -58,9 +61,11 @@ module tb_core_single_cycle #(
         $fdisplay(trace_fd, "# ------ -------- -- -------- -------- ------ -------- --------");
 
         // Hold reset across 3 rising clock edges, then release synchronously
-        rst_n   = 1'b0;
-        cycles  = 0;
-        stopped = 1'b0;
+        rst_n       = 1'b0;
+        cycles      = 0;
+        stopped     = 1'b0;
+        tohost_hit  = 1'b0;
+        tohost_data = 32'h0000_0000;
 
         repeat (3) @(posedge clk);
         rst_n <= 1'b1;
@@ -86,7 +91,13 @@ module tb_core_single_cycle #(
 
                 cycles = cycles + 1;
 
-                if (retire_next_pc === 32'h0000_0000) begin
+                if ((TOHOST != 32'h0000_0000) &&
+                    (retire_mem_we === 1'b1) &&
+                    (retire_mem_addr === TOHOST)) begin
+                    tohost_hit  = 1'b1;
+                    tohost_data = retire_mem_data;
+                    stopped     = 1'b1;
+                end else if (retire_next_pc === 32'h0000_0000) begin
                     stopped = 1'b1;
                 end
             end
@@ -99,6 +110,14 @@ module tb_core_single_cycle #(
 
         if (!stopped) begin
             $error("Core did not halt within MAX_CYCLES=%0d (last PC=0x%08h).", MAX_CYCLES, retire_pc);
+        end else if (tohost_hit) begin
+            if (tohost_data === 32'd1) begin
+                $display("PASS: '%0s' retired %0d instructions (tohost 0x%08h = 0x%08h).",
+                         INIT_FILE, cycles, TOHOST, tohost_data);
+            end else begin
+                $display("FAIL (test %0d): '%0s' retired %0d instructions (tohost 0x%08h = 0x%08h).",
+                         (tohost_data >> 1), INIT_FILE, cycles, TOHOST, tohost_data);
+            end
         end else begin
             $display("Single-cycle core finished '%0s': %0d instructions retired to '%0s'.",
                      INIT_FILE, cycles, TRACE_FILE);

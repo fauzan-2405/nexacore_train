@@ -1,12 +1,14 @@
 // -----------------------------------------------------------------------------
 // Module: dmem_rv32i
 // Description: Word-organized RV32I data RAM with asynchronous word read,
-//   synchronous byte-enabled write (`we` & `be`), and upper-bit bounds check.
-//   Out-of-range reads return 32'h0000_0000 and out-of-range writes are ignored.
+//   synchronous byte-enabled write (`we` & `be`), optional $readmemh preload,
+//   and upper-bit bounds check. Out-of-range reads return 32'h0000_0000 and
+//   out-of-range writes are ignored.
 // -----------------------------------------------------------------------------
 
 module dmem_rv32i #(
-    parameter integer ADDR_BITS = 10
+    parameter integer ADDR_BITS = 10,
+    parameter         INIT_FILE = ""
 ) (
     input  wire        clk,
     input  wire        we,
@@ -23,6 +25,16 @@ module dmem_rv32i #(
     wire [ADDR_BITS-1:0] word_index = dmem_addr[ADDR_BITS+1 : 2];
     wire                 in_range   = (dmem_addr[31 : ADDR_BITS+2] == {(30 - ADDR_BITS){1'b0}});
 
+    integer i;
+    initial begin
+        for (i = 0; i < DEPTH_WORDS; i = i + 1) begin
+            mem[i] = 32'h0000_0000;
+        end
+        if (INIT_FILE != "") begin
+            $readmemh(INIT_FILE, mem);
+        end
+    end
+
     // Asynchronous word read (bounds-checked)
     assign dmem_rdata = in_range ? mem[word_index] : 32'h0000_0000;
 
@@ -37,13 +49,6 @@ module dmem_rv32i #(
     end
 
 `ifndef SYNTHESIS
-    integer i;
-    initial begin
-        for (i = 0; i < DEPTH_WORDS; i = i + 1) begin
-            mem[i] = 32'h0000_0000;
-        end
-    end
-
     always @(posedge clk) begin
         if (we && (|be) && !in_range) begin
             $display("WARNING: [dmem_rv32i] Ignored out-of-range store at time %0t: addr=0x%08h (valid: 0x00000000..0x%08h)",

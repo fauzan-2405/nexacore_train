@@ -238,7 +238,8 @@ module core_single_cycle #(
     );
 
     dmem_rv32i #(
-        .ADDR_BITS (DMEM_ADDR_BITS)
+        .ADDR_BITS (DMEM_ADDR_BITS),
+        .INIT_FILE (INIT_FILE)
     ) u_dmem (
         .clk        (clk),
         .we         (mem_write & rst_n),

@@ -29,6 +29,15 @@ FIELD_NAMES = (
 )
 
 
+def parse_addr(raw: str) -> int:
+    """Parse an integer address in hex (0x1c0 or raw hex from nm) or decimal."""
+    text = raw.strip()
+    try:
+        return int(text, 0) & 0xFFFFFFFF
+    except ValueError:
+        return int(text, 16) & 0xFFFFFFFF
+
+
 def load_hex_mem(path: Path, min_words: int = 0) -> list[int]:
     """Load 32-bit hex words from a Verilog .mem file, padding to min_words."""
     words: list[int] = []
@@ -50,16 +59,20 @@ def run_iss_trace(
     mem_path: Path,
     imem_addr_bits: int = 10,
     start_pc: int = 0,
-    max_steps: int = 2000,
+    max_steps: int = 5000,
+    tohost: int | None = None,
 ) -> list[RetireEntry]:
     """Step the ISS using the exact halt criteria of tb_core_single_cycle.v."""
     words = load_hex_mem(mem_path, min_words=(1 << imem_addr_bits))
     cpu = ISS(words, start_pc=start_pc)
+    tohost_addr = (tohost & 0xFFFFFFFF) if tohost is not None else None
     log: list[RetireEntry] = []
 
     for _ in range(max_steps):
         entry = cpu.step()
         log.append(entry)
+        if tohost_addr is not None and entry.mem_we == 1 and entry.mem_addr == tohost_addr:
+            break
         if cpu.halted or entry.next_pc == 0:
             break
     else:
@@ -166,6 +179,12 @@ def main() -> int:
         help="Path to RTL retire log file (default: sw/rtl_retire.log)",
     )
     parser.add_argument(
+        "--tohost",
+        type=parse_addr,
+        default=None,
+        help="Optional byte address of tohost (e.g. 0x1c0); halts on retiring store to this address",
+    )
+    parser.add_argument(
         "--imem-addr-bits",
         type=int,
         default=10,
@@ -174,8 +193,8 @@ def main() -> int:
     parser.add_argument(
         "--max-steps",
         type=int,
-        default=2000,
-        help="Maximum instructions to step in ISS (default: 2000)",
+        default=5000,
+        help="Maximum instructions to step in ISS (default: 5000)",
     )
     args = parser.parse_args()
 
@@ -195,6 +214,7 @@ def main() -> int:
         mem_path=args.mem,
         imem_addr_bits=args.imem_addr_bits,
         max_steps=args.max_steps,
+        tohost=args.tohost,
     )
 
     passed, messages = compare_logs(rtl_lines, iss_log)
