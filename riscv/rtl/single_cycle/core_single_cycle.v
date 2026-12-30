@@ -99,10 +99,18 @@ module core_single_cycle #(
 
     assign jump_target = {ex_alu_out[31:1], 1'b0};
     assign pc_sel      = jump | taken;
+
+    // Original
     assign pc_next     = trap_en ? mtvec_out   :
                          mret    ? mepc_out    :
                          pc_sel  ? jump_target :
                                    pc_4_add;
+    
+    // Deliberate bug (PC mux ignores trap_en; u_csr_file still receives trap_en):
+    // assign pc_next = (1'b0 && trap_en) ? mtvec_out :
+    //                 mret              ? mepc_out  :
+    //                 pc_sel            ? jump_target :
+    //                                     pc_4_add;
 
     // -------------------------------------------------------------------------
     // IF Stage: Program Counter, PC+4 Adder & Instruction Memory
