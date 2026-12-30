@@ -214,3 +214,162 @@ This section records module-level fault-injection tests on `csr_file` and `csr_a
   - **Row `11` (`CSRRC` asymmetric mask):** `0xF0F0AA55 | 0x00FF00FF` -> logs `0xf0ffaaff`, expected `0xf000aa00`.
   - **Row `13` (`CSRRCI`):** `0x0000001F | 0x00000013` -> logs `0x0000001f`, expected `0x0000000c`.
 - **Passing Set/Clear vectors:** Suppressed-write rows (`6`, `9`, `12`, `14`) and disabled/non-CSR guard rows (`15`–`18`) have `expected_we = 0`, so `check_row` skips `csr_wdata` don't-cares. **Row `7` (`CSRRS` with `rs1 != x0` and `rs1_data = 0`)** passes under `& ~src` because `old & ~0` equals `old | 0` (`0x00001888`). *(Swapping `&` and `|` without moving `~`—giving `csr_rdata & src` on Set and `csr_rdata | ~src` on Clear—also zeroes `csr_wdata` on Row `7` for `6` total mismatches.)*
+
+## 6. Batch Lockstep Regression Fault-Injection (`scripts/run_rv32ui.py`)
+
+This section records full-suite fault-injection experiments across the unified 52-program batch regression (`scripts/run_rv32ui.py --include-custom`), combining both `tohost` self-checks from `riscv-tests` and 8-column instruction-by-instruction lockstep verification (`compare_retire.py`) against the Python golden model (`iss.py`).
+
+### Regression Suite Configuration
+- **Custom `.mem` programs (`11`):** `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_csr_ops`, `test_csr_trap`, `reset_first_instr` (executed without `+TOHOST`, halting on `retire_next_pc == 0x0000_0000`).
+- **`riscv-tests/isa/rv32ui` programs (`41` runnable, `2` skipped):** `add`, `addi`, `and`, `andi`, `auipc`, `beq`, `bge`, `bgeu`, `blt`, `bltu`, `bne`, `fence`, `jal`, `jalr`, `lb`, `lbu`, `ld_st`, `lh`, `lhu`, `lui`, `lw`, `or`, `ori`, `sb`, `sh`, `simple`, `sll`, `slli`, `slt`, `slti`, `sltiu`, `sltu`, `sra`, `srai`, `srl`, `srli`, `st_ld`, `sub`, `sw`, `xor`, `xori` (halting on a retiring store to each ELF's `tohost` symbol; `fence_i` and `ma_data` skipped).
+- **Hardware & simulation parameters:** `IMEM_ADDR_BITS = 12`, `DMEM_ADDR_BITS = 12` (4,096 words / 16 KB unified preload via `prog.mem`), `MAX_CYCLES = 5000`.
+
+### Batch Fault-Injection Summary Table
+
+| Mutant | RTL Mutation | Measured Suite Result | Failing Program(s) | Passing Program(s) | RTL Status & Lockstep Failure Mechanism |
+| :---: | :--- | :--- | :--- | :--- | :--- |
+| **A** | `alu_rv32i.v`: remove `$signed(...)` from `SRA` (`result = a >>> b[4:0];`) | **`48 / 52` passed, `4` failed** | **`test_alu`**, **`lui`**, **`sra`**, **`srai`** | All other `10` custom programs and `38` `rv32ui` programs (`48` total) | `ISS = PASS` on all `52`; `sra` (`98` rows), `srai` (`96` rows), and `lui` (`95` rows) report `RTL = FAIL(test 3)` and `Compare = FAIL`; non-self-checking `test_alu` (`128` rows) reports `RTL = PASS` and is caught by `Compare = FAIL` on `rd_value` |
+| **B** | `core_single_cycle.v`: PC mux ignores `trap_en` on `pc_next` (keeps `trap_en` connected to `csr_file_rv32i`) | **`1 / 52` passed, `51` failed** | **`10` custom programs + all `41` `rv32ui` programs** (`51` total) | **`test_vector_top_rtl`** (`401` rows) | `ISS = PASS` on all `52`; `50` failing tests hit `RTL = TIMEOUT` (`5000` rows) and `sb` halts early with `RTL = UNKNOWN` (`3369` rows); all `51` fail `Compare = FAIL` on `next_pc` at their first retiring `ecall` (`pc + 4` instead of `mtvec`) |
+
+---
+
+### Detailed Batch Mutation Analysis
+
+#### Mutant A: Remove `$signed` from the ALU's `SRA` (`alu_rv32i.v`)
+- **Injected Bug:** Changing `result = $signed(a) >>> b[4:0];` to `result = a >>> b[4:0];` causes Verilog's `>>>` operator on unsigned `[31:0] a` to zero-fill upper bits like logical right shift (`>>`) whenever `a[31] == 1` and `b[4:0] != 0`. Both R-type `sra` and I-type `srai` share this ALU operation.
+- **Measured Failures (`4 / 52`):**
+  - **`sra` (`TOHOST = 0x780`) & `srai` (`TOHOST = 0x480`):** Both abort early at **Test 3** (`RTL = FAIL(test 3)`, retiring `98` and `96` instructions versus full runs of `549` and `293` on `srl`/`srli`) as soon as the first negative dividend is shifted right by a non-zero amount. Both also fail `Compare = FAIL` on `rd_value` at that retiring shift instruction.
+  - **`lui` (`TOHOST = 0x240`):** Reports `RTL = FAIL(test 3)` (`95` retired instructions) and `Compare = FAIL`. Test 3 of `lui.S` loads a negative upper immediate (`lui x1, 0xfffff` -> `0xFFFFF000`) and executes `srai x1, x1, 1` so the expected result (`0xFFFFF800`, `-2048`) fits in a 12-bit signed comparison immediate; without `$signed`, `srai` produces `0x7FFFF800` and branches to `fail`.
+  - **`test_alu` (`TOHOST = -`):** Retires all `128` straight-line instructions and reports `RTL = PASS` (since `test_alu` has no self-checking branches before its final `ecall`), while `compare_retire.py` flags `Compare = FAIL` at Row 61 (`PC = 0x0000_00F0`, `0x80000000 >>> 1` producing `rd_value = 0x4000_0000` instead of `0xC000_0000`). This demonstrates why lockstep comparison is required alongside `RTL` exit status for straight-line directed tests.
+
+#### Mutant B: PC Mux Ignores `trap_en` (`core_single_cycle.v`)
+- **Injected Bug:** Masking `trap_en` out of the `pc_next` selection logic while keeping `trap_en` wired to `u_csr_file` leaves CSR trap state (`mepc`, `mcause`) intact, isolating the fault strictly to next-PC redirection on `ecall`.
+- **Why `rv32ui` Startup and Test Bodies Still Execute:** In `riscv_test.h`, `reset_vector` enters the test body via `mret` (`0x180 -> 0x184`), which uses the `mret -> csr_mepc` mux leg rather than `trap_en` (the RV64-only `ecall` in `reset_vector` is skipped by `bltz` on RV32). Every `rv32ui` program therefore executes normally until its final `RVTEST_PASS` `ecall`.
+- **Measured Failures (`51 / 52`) and the Sole Passing Program (`1 / 52`):**
+  - **`test_vector_top_rtl` (`PASS / PASS / 401 / PASS`):** Passes completely because `main` returns to `0x0000_0000` via `jalr zero, ra, 0` (using `pc_sel` and `jump_target`) without executing `ecall`.
+  - **`50` Timeout Failures (`10` custom + `40` `rv32ui`):** On the first retiring `ecall`, `pc_next` advances to `pc + 4` instead of `mtvec` (`0x0000_0004` in `rv32ui`, `0x0000_0000` in the `9` halt-on-`ecall` custom programs, or the handler address in `test_csr_trap`). Bypassing `trap_vector` skips `write_tohost` (or the `next_pc == 0` halt), so execution steps through trailing `unimp`/`nop`/zero-filled NOP words until hitting `MAX_CYCLES = 5000` (`RTL = TIMEOUT`, `Compare = FAIL` on `next_pc` at the `ecall` row).
+  - **`sb` Early Non-`tohost` Halt (`TOHOST = 0x600`, `RTL = UNKNOWN`, `Retire = 3369`, `Compare = FAIL`):** Unlike the other `40` `rv32ui` programs whose post-`ecall` memory contains only harmless NOP/data patterns, falling through `ecall` in `sb` marches across `.tohost` (`0x600`) into `.data` (`tdat`), where preloaded `0xEF` test bytes (`0xEFEFEFEF`) decode as a backward `jal` (`opcode = 0x6F`). After wrapping through high out-of-range zero-NOP addresses, execution reaches `retire_next_pc == 0x0000_0000` at retired instruction `3369` without writing `tohost`. Because `TOHOST` was specified, `run_rv32ui.py` refuses to treat a non-`tohost` halt message (`"Single-cycle core finished"`) as `PASS`, marking `RTL = UNKNOWN` while `compare_retire.py` independently catches `Compare = FAIL` at the `ecall` row.
+
+### Raw Batch Regression Output Tables
+
+#### Mutant A: Remove `$signed` from ALU `SRA` (`48/52` Passed, `4` Failed)
+```text
+Test                 TOHOST  ISS   RTL           Retire  Compare
+-------------------  ------  ----  ------------  ------  -------
+imemory_rv32i             -  PASS  PASS              45  PASS   
+test_loop_asm             -  PASS  PASS              46  PASS   
+x0_and_signed_blt         -  PASS  PASS               5  PASS   
+test_load_store           -  PASS  PASS              43  PASS   
+test_vector_top_rtl       -  PASS  PASS             401  PASS   
+test_alu                  -  PASS  PASS             128  FAIL   
+test_branch               -  PASS  PASS              51  PASS   
+test_jump                 -  PASS  PASS              13  PASS   
+test_csr_ops              -  PASS  PASS              64  PASS   
+test_csr_trap             -  PASS  PASS              13  PASS   
+reset_first_instr         -  PASS  PASS               2  PASS   
+add                   0x6c0  PASS  PASS             508  PASS   
+addi                  0x480  PASS  PASS             285  PASS   
+and                   0x680  PASS  PASS             528  PASS   
+andi                  0x3c0  PASS  PASS             241  PASS   
+auipc                 0x240  PASS  PASS             101  PASS   
+beq                   0x4c0  PASS  PASS             334  PASS   
+bge                   0x500  PASS  PASS             352  PASS   
+bgeu                  0x540  PASS  PASS             377  PASS   
+blt                   0x4c0  PASS  PASS             334  PASS   
+bltu                  0x4c0  PASS  PASS             359  PASS   
+bne                   0x4c0  PASS  PASS             334  PASS   
+fence                 0x2c0  PASS  PASS             142  PASS   
+jal                   0x240  PASS  PASS              98  PASS   
+jalr                  0x2c0  PASS  PASS             158  PASS   
+lb                    0x400  PASS  PASS             272  PASS   
+lbu                   0x400  PASS  PASS             272  PASS   
+ld_st                0x1040  PASS  PASS            1007  PASS   
+lh                    0x440  PASS  PASS             288  PASS   
+lhu                   0x440  PASS  PASS             297  PASS   
+lui                   0x240  PASS  FAIL(test 3)      95  FAIL   
+lw                    0x480  PASS  PASS             302  PASS   
+or                    0x6c0  PASS  PASS             531  PASS   
+ori                   0x3c0  PASS  PASS             248  PASS   
+sb                    0x600  PASS  PASS             461  PASS   
+sh                    0x680  PASS  PASS             514  PASS   
+simple                0x1c0  PASS  PASS              84  PASS   
+sll                   0x740  PASS  PASS             536  PASS   
+slli                  0x480  PASS  PASS             284  PASS   
+slt                   0x6c0  PASS  PASS             502  PASS   
+slti                  0x440  PASS  PASS             280  PASS   
+sltiu                 0x440  PASS  PASS             280  PASS   
+sltu                  0x6c0  PASS  PASS             502  PASS   
+sra                   0x780  PASS  FAIL(test 3)      98  FAIL   
+srai                  0x480  PASS  FAIL(test 3)      96  FAIL   
+srl                   0x780  PASS  PASS             549  PASS   
+srli                  0x480  PASS  PASS             293  PASS   
+st_ld                 0x8c0  PASS  PASS             527  PASS   
+sub                   0x6c0  PASS  PASS             500  PASS   
+sw                    0x6c0  PASS  PASS             522  PASS   
+xor                   0x6c0  PASS  PASS             530  PASS   
+xori                  0x3c0  PASS  PASS             250  PASS   
+-------------------  ------  ----  ------------  ------  -------
+Skipped (2): fence_i, ma_data
+Result: 48/52 passed, 4 failed.
+```
+
+#### Mutant B: PC Mux Ignores `trap_en` (`1/52` Passed, `51` Failed)
+```text
+Test                 TOHOST  ISS   RTL      Retire  Compare
+-------------------  ------  ----  -------  ------  -------
+imemory_rv32i             -  PASS  TIMEOUT    5000  FAIL   
+test_loop_asm             -  PASS  TIMEOUT    5000  FAIL   
+x0_and_signed_blt         -  PASS  TIMEOUT    5000  FAIL   
+test_load_store           -  PASS  TIMEOUT    5000  FAIL   
+test_vector_top_rtl       -  PASS  PASS        401  PASS   
+test_alu                  -  PASS  TIMEOUT    5000  FAIL   
+test_branch               -  PASS  TIMEOUT    5000  FAIL   
+test_jump                 -  PASS  TIMEOUT    5000  FAIL   
+test_csr_ops              -  PASS  TIMEOUT    5000  FAIL   
+test_csr_trap             -  PASS  TIMEOUT    5000  FAIL   
+reset_first_instr         -  PASS  TIMEOUT    5000  FAIL   
+add                   0x6c0  PASS  TIMEOUT    5000  FAIL   
+addi                  0x480  PASS  TIMEOUT    5000  FAIL   
+and                   0x680  PASS  TIMEOUT    5000  FAIL   
+andi                  0x3c0  PASS  TIMEOUT    5000  FAIL   
+auipc                 0x240  PASS  TIMEOUT    5000  FAIL   
+beq                   0x4c0  PASS  TIMEOUT    5000  FAIL   
+bge                   0x500  PASS  TIMEOUT    5000  FAIL   
+bgeu                  0x540  PASS  TIMEOUT    5000  FAIL   
+blt                   0x4c0  PASS  TIMEOUT    5000  FAIL   
+bltu                  0x4c0  PASS  TIMEOUT    5000  FAIL   
+bne                   0x4c0  PASS  TIMEOUT    5000  FAIL   
+fence                 0x2c0  PASS  TIMEOUT    5000  FAIL   
+jal                   0x240  PASS  TIMEOUT    5000  FAIL   
+jalr                  0x2c0  PASS  TIMEOUT    5000  FAIL   
+lb                    0x400  PASS  TIMEOUT    5000  FAIL   
+lbu                   0x400  PASS  TIMEOUT    5000  FAIL   
+ld_st                0x1040  PASS  TIMEOUT    5000  FAIL   
+lh                    0x440  PASS  TIMEOUT    5000  FAIL   
+lhu                   0x440  PASS  TIMEOUT    5000  FAIL   
+lui                   0x240  PASS  TIMEOUT    5000  FAIL   
+lw                    0x480  PASS  TIMEOUT    5000  FAIL   
+or                    0x6c0  PASS  TIMEOUT    5000  FAIL   
+ori                   0x3c0  PASS  TIMEOUT    5000  FAIL   
+sb                    0x600  PASS  UNKNOWN    3369  FAIL   
+sh                    0x680  PASS  TIMEOUT    5000  FAIL   
+simple                0x1c0  PASS  TIMEOUT    5000  FAIL   
+sll                   0x740  PASS  TIMEOUT    5000  FAIL   
+slli                  0x480  PASS  TIMEOUT    5000  FAIL   
+slt                   0x6c0  PASS  TIMEOUT    5000  FAIL   
+slti                  0x440  PASS  TIMEOUT    5000  FAIL   
+sltiu                 0x440  PASS  TIMEOUT    5000  FAIL   
+sltu                  0x6c0  PASS  TIMEOUT    5000  FAIL   
+sra                   0x780  PASS  TIMEOUT    5000  FAIL   
+srai                  0x480  PASS  TIMEOUT    5000  FAIL   
+srl                   0x780  PASS  TIMEOUT    5000  FAIL   
+srli                  0x480  PASS  TIMEOUT    5000  FAIL   
+st_ld                 0x8c0  PASS  TIMEOUT    5000  FAIL   
+sub                   0x6c0  PASS  TIMEOUT    5000  FAIL   
+sw                    0x6c0  PASS  TIMEOUT    5000  FAIL   
+xor                   0x6c0  PASS  TIMEOUT    5000  FAIL   
+xori                  0x3c0  PASS  TIMEOUT    5000  FAIL   
+-------------------  ------  ----  -------  ------  -------
+Skipped (2): fence_i, ma_data
+Result: 1/52 passed, 51 failed.
+```
