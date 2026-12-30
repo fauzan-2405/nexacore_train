@@ -43,9 +43,15 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
    - `sw`: `rs2 & 0xFFFFFFFF`.
 3. **Loads report no memory fields:** Load instructions (`lb`, `lh`, `lw`, `lbu`, `lhu`) report their architectural side effect strictly through `rd` and `rd_value`. On all loads (and all non-store instructions), `mem_we = 0`, `mem_addr = 0x00000000`, and `mem_data = 0x00000000`.
 
+### Batch Simulation & Stop-Rule Parameters
+
+- **Memory size & preload:** `IMEM_ADDR_BITS = 12` and `DMEM_ADDR_BITS = 12` (4,096 words / 16 KB each); both `imem_rv32i` and `dmem_rv32i` preload the unified `prog.mem` image (`INIT_FILE = "prog.mem"`, `DMEM_INIT_FILE = "prog.mem"`), matching `ISS.__init__` little-endian `dmem` preloading.
+- **Runtime plusargs (`tb_core_single_cycle`):** `TOHOST=<hex>` sets the mailbox stop address (default `32'h0`), and `TRACE=<path>` sets the retire-log output path (default `"rtl_retire.log"`).
+- **Stop condition (`MAX_CYCLES = 5000`):** Halts on a retiring store with `mem_we == 1` and `mem_addr == tohost_addr` (when `tohost_addr != 0`; `mem_data == 1` is `PASS`, else `FAIL(test N)` where `N = mem_data >> 1`), or on `next_pc == 0x0000_0000` when `tohost_addr == 0`. `compare_retire.py --tohost <addr>` applies the same stop rule.
+
 ## RV32I & Zicsr Instruction Verification Coverage
 
-**RTL `.mem` Programs:**
+**Custom RTL `.mem` Programs (`11`):**
 - `imemory_rv32i` — Loop sum (`1..10`) using forward/backward `blt`
 - `test_loop_asm` — Loop sum (`1..10`) using `bge` and `jal x0`
 - `x0_and_signed_blt` — `x0` write-ignore check and signed `blt` (`-1 < 1`)
@@ -58,68 +64,74 @@ Every retired instruction produces an 8-field `RetireEntry` record. Both the Pyt
 - `test_csr_trap` — `ecall` trap entry (`mepc <= pc`, `mcause <= 11`, `next_pc = mtvec`), handler CSR read/update, `mret` return (`next_pc = mepc`), and `mtvec = 0` halt
 - `reset_first_instr` — Post-reset first-instruction check (`addi x5, x5, 1` at `PC = 0x00` followed by `ecall` halt at `PC = 0x04`)
 
+**Official `riscv-tests/isa/rv32ui` Suite (`41` executed, `2` skipped):**
+- Executed (`41`): `add`, `addi`, `and`, `andi`, `auipc`, `beq`, `bge`, `bgeu`, `blt`, `bltu`, `bne`, `fence`, `jal`, `jalr`, `lb`, `lbu`, `ld_st`, `lh`, `lhu`, `lui`, `lw`, `or`, `ori`, `sb`, `sh`, `simple`, `sll`, `slli`, `slt`, `slti`, `sltiu`, `sltu`, `sra`, `srai`, `srl`, `srli`, `st_ld`, `sub`, `sw`, `xor`, `xori`
+- Skipped (`2`): `fence_i` (separate IMEM ROM and DMEM RAM; no self-modifying code path), `ma_data` (misaligned-access traps not implemented)
+
 | Category | Instruction | Verified By (Tests) | RTL Lockstep |
 | :--- | :--- | :--- | :--- |
-| **U-Type** | `lui` | `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_csr_ops`, `test_iss.py` | [x] Yes |
-| **U-Type** | `auipc` | `test_jump`, `test_iss.py` | [x] Yes |
-| **Jumps** | `jal` | `test_loop_asm`, `test_vector_top_rtl`, `test_jump`, `test_iss.py` | [x] Yes |
-| **Jumps** | `jalr` | `test_vector_top_rtl`, `test_jump` *(even + odd target, `rd == rs1`, `imm != 0`)*, `test_iss.py` | [x] Yes |
-| **Branches** | `beq` | `test_branch`, `test_iss.py` | [x] Yes |
-| **Branches** | `bne` | `test_branch`, `test_iss.py` | [x] Yes |
-| **Branches** | `blt` | `imemory_rv32i`, `x0_and_signed_blt`, `test_vector_top_rtl`, `test_branch`, `test_iss.py` | [x] Yes |
-| **Branches** | `bge` | `test_loop_asm`, `test_vector_top_rtl`, `test_branch`, `test_iss.py` | [x] Yes |
-| **Branches** | `bltu` | `test_branch`, `test_iss.py` | [x] Yes |
-| **Branches** | `bgeu` | `test_branch`, `test_iss.py` | [x] Yes |
-| **Loads** | `lb` | `test_load_store`, `test_iss.py` | [x] Yes |
-| **Loads** | `lh` | `test_load_store`, `test_iss.py` | [x] Yes |
-| **Loads** | `lw` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **Loads** | `lbu` | `test_load_store`, `test_iss.py` | [x] Yes |
-| **Loads** | `lhu` | `test_load_store`, `test_iss.py` | [x] Yes |
-| **Stores** | `sb` | `test_load_store`, `test_iss.py` | [x] Yes |
-| **Stores** | `sh` | `test_load_store`, `test_iss.py` | [x] Yes |
-| **Stores** | `sw` | `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `addi` | `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_csr_ops`, `test_csr_trap`, `reset_first_instr`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `slti` | `test_alu`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `sltiu` | `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `xori` | `test_alu`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `ori` | `test_alu`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `andi` | `test_alu`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `slli` | `test_alu`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `srli` | `test_alu`, `test_iss.py` | [x] Yes |
-| **I-Type ALU** | `srai` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `add` | `imemory_rv32i`, `test_loop_asm`, `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `sub` | `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `sll` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `slt` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `sltu` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `xor` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `srl` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `sra` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `or` | `test_alu`, `test_iss.py` | [x] Yes |
-| **R-Type ALU** | `and` | `test_alu`, `test_iss.py` | [x] Yes |
-| **Zicsr** | `csrrw` | `test_csr_ops`, `test_csr_trap`, `test_iss.py` | [x] Yes |
-| **Zicsr** | `csrrs` | `test_csr_ops`, `test_csr_trap`, `test_iss.py` | [x] Yes |
+| **U-Type** | `lui` | `rv32ui-lui`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_csr_ops`, `test_iss.py` | [x] Yes |
+| **U-Type** | `auipc` | `rv32ui-auipc`, `test_jump`, `test_iss.py` | [x] Yes |
+| **Jumps** | `jal` | `rv32ui-jal`, `test_loop_asm`, `test_vector_top_rtl`, `test_jump`, `test_iss.py` | [x] Yes |
+| **Jumps** | `jalr` | `rv32ui-jalr`, `test_vector_top_rtl`, `test_jump` *(even + odd target, `rd == rs1`, `imm != 0`)*, `test_iss.py` | [x] Yes |
+| **Branches** | `beq` | `rv32ui-beq`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bne` | `rv32ui-bne`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `blt` | `rv32ui-blt`, `imemory_rv32i`, `x0_and_signed_blt`, `test_vector_top_rtl`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bge` | `rv32ui-bge`, `test_loop_asm`, `test_vector_top_rtl`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bltu` | `rv32ui-bltu`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Branches** | `bgeu` | `rv32ui-bgeu`, `test_branch`, `test_iss.py` | [x] Yes |
+| **Loads** | `lb` | `rv32ui-lb`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **Loads** | `lh` | `rv32ui-lh`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **Loads** | `lw` | `rv32ui-lw`, `rv32ui-ld_st`, `rv32ui-st_ld`, `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **Loads** | `lbu` | `rv32ui-lbu`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **Loads** | `lhu` | `rv32ui-lhu`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **Stores** | `sb` | `rv32ui-sb`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **Stores** | `sh` | `rv32ui-sh`, `test_load_store`, `test_iss.py` | [x] Yes |
+| **Stores** | `sw` | `rv32ui-sw`, `rv32ui-ld_st`, `rv32ui-st_ld`, `test_load_store`, `test_vector_top_rtl`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `addi` | `rv32ui-addi`, `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_vector_top_rtl`, `test_alu`, `test_branch`, `test_jump`, `test_csr_ops`, `test_csr_trap`, `reset_first_instr`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `slti` | `rv32ui-slti`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `sltiu` | `rv32ui-sltiu`, `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `xori` | `rv32ui-xori`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `ori` | `rv32ui-ori`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `andi` | `rv32ui-andi`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `slli` | `rv32ui-slli`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `srli` | `rv32ui-srli`, `test_alu`, `test_iss.py` | [x] Yes |
+| **I-Type ALU** | `srai` | `rv32ui-srai`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `add` | `rv32ui-add`, `imemory_rv32i`, `test_loop_asm`, `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sub` | `rv32ui-sub`, `test_vector_top_rtl`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sll` | `rv32ui-sll`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `slt` | `rv32ui-slt`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sltu` | `rv32ui-sltu`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `xor` | `rv32ui-xor`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `srl` | `rv32ui-srl`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `sra` | `rv32ui-sra`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `or` | `rv32ui-or`, `test_alu`, `test_iss.py` | [x] Yes |
+| **R-Type ALU** | `and` | `rv32ui-and`, `test_alu`, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrw` | `test_csr_ops`, `test_csr_trap`, `rv32ui` startup, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrs` | `test_csr_ops`, `test_csr_trap`, `rv32ui` startup/`trap_vector`, `test_iss.py` | [x] Yes |
 | **Zicsr** | `csrrc` | `test_csr_ops`, `test_iss.py` | [x] Yes |
-| **Zicsr** | `csrrwi` | `test_csr_ops`, `test_csr_trap`, `test_iss.py` | [x] Yes |
+| **Zicsr** | `csrrwi` | `test_csr_ops`, `test_csr_trap`, `rv32ui` startup, `test_iss.py` | [x] Yes |
 | **Zicsr** | `csrrsi` | `test_csr_ops`, `test_iss.py` | [x] Yes |
 | **Zicsr** | `csrrci` | `test_csr_ops`, `test_iss.py` | [x] Yes |
-| **System** | `ecall` | `test_csr_trap` *(trap to `mtvec`)*, `test_csr_ops`, `reset_first_instr`, `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
-| **System** | `mret` | `test_csr_trap`, `test_iss.py` | [x] Yes |
+| **System** | `ecall` | `rv32ui-simple` (and all 41 `rv32ui` tests), `test_csr_trap` *(trap to `mtvec`)*, `test_csr_ops`, `reset_first_instr`, `imemory_rv32i`, `test_loop_asm`, `x0_and_signed_blt`, `test_load_store`, `test_alu`, `test_branch`, `test_jump`, `test_iss.py` | [x] Yes |
+| **System** | `mret` | `rv32ui-simple` (and all 41 `rv32ui` startup macros), `test_csr_trap`, `test_iss.py` | [x] Yes |
 | **System** | `ebreak` | `test_iss.py` *(unimplemented guard)*, `tb_ctrl_unit_rv32i.v` *(NOP)* | N/A *(Unimplemented)* |
-| **Memory** | `fence` | `test_iss.py` *(unimplemented guard; becomes NOP in 6b)*, `tb_ctrl_unit_rv32i.v` *(NOP)* | N/A *(Unimplemented until 6b)* |
+| **Memory** | `fence` | `rv32ui-fence` (and `RVTEST_PASS` macros), `test_iss.py` *(NOP)*, `tb_ctrl_unit_rv32i.v` *(NOP)* | NOP, verified by rv32ui-fence |
+| **Memory** | `fence.i` | `test_iss.py` *(unimplemented guard)*; `rv32ui-fence_i` skipped | N/A *(Unimplemented)* |
 
 ### Verified Corner Cases
 - **Post-Reset First Instruction:** First instruction at `RESET_PC = 0x00000000` executes and retires cleanly on the first active cycle after `rst_n` release without skipping or duplicating cycle 0 (`reset_first_instr`).
-- **Register `x0` Invariant:** Writes targeting `x0` discard data and retire `rd = 0`, `rd_value = 0x00000000` (`x0_and_signed_blt`, `test_load_store`, `test_csr_ops`).
-- **ALU Boundaries:** 32-bit unsigned wraparound, signed overflow (`0x7FFFFFFF + 1`, `0x80000000 - 1`), `imm[10]` (`instr[30] = 1`) on `addi`, `sra`/`srai` sign-bit fill, and upper shift-amount bit masking (`test_alu`).
-- **Branch Comparisons:** Signed vs. unsigned ordering across `0xFFFFFFFF` (`-1`) and `0x00000001`, plus taken and not-taken paths for all 6 branch types (`x0_and_signed_blt`, `test_branch`).
-- **Jumps & Upper Immediates:** Odd-target `jalr` LSB clearing (`(rs1 + imm) & ~1`), `jalr` with `rd == rs1` and non-zero offset, and negative `auipc`/`lui` immediates at non-zero PC (`test_jump`).
-- **Sub-Word Memory Access:** Little-endian byte/halfword lane alignment, partial word overwrites (`sh`/`sb`), masked `mem_data` reporting in retire logs, and `lb`/`lh` sign extension vs. `lbu`/`lhu` zero extension (`test_load_store`).
+- **Register `x0` Invariant:** Writes targeting `x0` discard data and retire `rd = 0`, `rd_value = 0x00000000` (`x0_and_signed_blt`, `test_load_store`, `test_csr_ops`, `rv32ui`).
+- **ALU Boundaries:** 32-bit unsigned wraparound, signed overflow (`0x7FFFFFFF + 1`, `0x80000000 - 1`), `imm[10]` (`instr[30] = 1`) on `addi`, `sra`/`srai` sign-bit fill, and upper shift-amount bit masking (`test_alu`, `rv32ui`).
+- **Branch Comparisons:** Signed vs. unsigned ordering across `0xFFFFFFFF` (`-1`) and `0x00000001`, plus taken and not-taken paths for all 6 branch types (`x0_and_signed_blt`, `test_branch`, `rv32ui`).
+- **Jumps & Upper Immediates:** Odd-target `jalr` LSB clearing (`(rs1 + imm) & ~1`), `jalr` with `rd == rs1` and non-zero offset, and negative `auipc`/`lui` immediates at non-zero PC (`test_jump`, `rv32ui-lui`, `rv32ui-auipc`, `rv32ui-jalr`).
+- **Sub-Word Memory Access & Preloaded Data:** Little-endian byte/halfword lane alignment, partial word overwrites (`sh`/`sb`), masked `mem_data` reporting in retire logs, `lb`/`lh` sign extension vs. `lbu`/`lhu` zero extension, and aligned `.data` preload checks (`test_load_store`, `rv32ui-ld_st`, `rv32ui-st_ld`).
 - **CSR Write Suppression (`rs1 = x0`):** `csrrs` and `csrrc` with `rs1 = x0` perform pure reads without modifying the target CSR, while `csrrw` with `rs1 = x0` still writes `0` (`test_csr_ops`).
 - **CSR Immediate Boundaries (`uimm = 0` and `0x1F`):** `csrrsi`/`csrrci` with `uimm = 0` suppress writes (whereas `csrrwi` with `uimm = 0` clears the CSR), and `uimm = 0x1F` zero-extends to `0x0000001F` without reading `regs[rs1]` or sign-extending (`test_csr_ops`).
-- **Read-Only, Read-as-Zero & Unlisted CSRs:** Writes/sets/clears to read-only CSRs (`mhartid = 0`, `misa = 0x40000100`), read-as-zero CSRs (`satp` at `0x180`), and unlisted CSR addresses (`0x999`) are ignored and return their fixed values (`test_csr_ops`).
-- **Trap Entry & Return:** `ecall` latches `mepc = pc` and `mcause = 11` and redirects `next_pc` to `mtvec` (entering a handler when `mtvec != 0` and halting when `mtvec == 0`), and `mret` resumes execution at `mepc` (`test_csr_trap`).
+- **Read-Only, Read-as-Zero & Unlisted CSRs:** Writes/sets/clears to read-only CSRs (`mhartid = 0`, `misa = 0x40000100`), read-as-zero CSRs (`satp`, `medeleg`, `mideleg`, `mie`, `pmpcfg0`, `pmpaddr0`), and unlisted CSR addresses (`0x999`, `mnstatus` at `0x744`) are ignored and return `0` / their fixed values (`test_csr_ops`, `rv32ui` startup).
+- **Trap Entry & Return:** `ecall` latches `mepc = pc` and `mcause = 11` and redirects `next_pc` to `mtvec` (entering a handler when `mtvec != 0` and halting when `mtvec == 0`), and `mret` resumes execution at `mepc` (`test_csr_trap`, all `41` `rv32ui` tests).
 
 ### Coverage Summary
-- **Python ISS (`test_iss.py`):** 45 / 45 implemented instructions verified (`38` RV32I base + `6` Zicsr + `mret`, plus `NotImplementedError` guards for `ebreak` and `fence`; `fence` becomes an implemented NOP in 6b).
-- **RTL Lockstep (`compare_retire.py`):** 45 / 45 implemented instructions (including post-reset cycle-0 retirement, odd-target `jalr` `& ~1`, `rd == rs1`, CSR `rs1 = x0` no-write, `uimm = 0` / `0x1F`, read-as-zero `satp`, unlisted `0x999`, and `ecall`/`mret` trap round-trip) verified end-to-end across 11 `.mem` regression programs.
+- **rv32ui 41/41 on ISS and RTL** (`fence_i` and `ma_data` skipped).
+- **Python ISS (`test_iss.py` + `scripts/run_rv32ui.py --iss-only`):** `46 / 46` implemented instructions verified (`38` RV32I base + `6` Zicsr + `mret` + `fence` NOP, plus `NotImplementedError` guards for `ebreak` and `fence.i`).
+- **RTL Lockstep (`compare_retire.py` + `scripts/run_rv32ui.py --include-custom`):** `46 / 46` implemented instructions verified end-to-end across **`52 / 52`** programs (`11` custom `.mem` + `41` `rv32ui`), with batch fault-injection recorded in `docs/tb_validation.md`.
